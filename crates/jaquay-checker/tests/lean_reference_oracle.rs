@@ -1223,6 +1223,113 @@ no_softlock AlwaysFinish: AG (!done => EF done);
     );
     assert!(rep_conc.overall_pass && rep_sym.overall_pass);
     assert_eq!(res[0]["concrete_safe"].as_bool(), Some(true));
+
+    // 3. Multi-symmetric-enum program (two independent symmetric enums + dialogue entry_vars):
+    //    certify `hLift` in Lean's `quotient_bisim` as well!
+    let multi_sym_jaq = r#"
+symmetric enum Gem { G1, G2 }
+symmetric enum Seal { S1, S2 }
+region Vault;
+state {
+    loc: region = Vault;
+    gems: set<Gem> = {G1, G2};
+    seals: set<Seal> = {S1, S2};
+    gem_power: map<Gem, int[0..1]> = { _: 0 };
+    opened: bool = false;
+}
+action PlaceGem() {
+    requires !is_empty(gems) && !opened;
+    modifies gems, gem_power;
+    sample g from gems {
+        gem_power[g] = 1;
+    }
+}
+action BreakSeal() {
+    requires !is_empty(seals) && !opened;
+    modifies seals;
+    sample s from seals {}
+}
+title: UnlockVault
+location: Vault
+requires: is_empty(gems) && is_empty(seals) && !opened
+modifies: opened
+---
+-> Open the vault
+    <<set opened = true>>
+===
+invariant GemsMatchPower: card(gems) + (count g in Gem :: gem_power[g] == 1) == 2;
+no_softlock AlwaysOpenable: AG (!opened => EF opened);
+"#;
+    let mprog = compile_src(multi_sym_jaq);
+    let mconc = StateGraph::explore_with_options(
+        &mprog,
+        CheckOptions {
+            max_states: 5000,
+            use_symmetry: false,
+            use_por: false,
+        },
+    );
+    let mred = StateGraph::explore_with_options(
+        &mprog,
+        CheckOptions {
+            max_states: 5000,
+            use_symmetry: true,
+            use_por: false,
+        },
+    );
+    assert!(!mconc.truncated && !mred.truncated);
+    assert!(mred.states.len() < mconc.states.len());
+    let mn = mconc.states.len();
+    let mcanon: Vec<usize> = mconc
+        .states
+        .iter()
+        .map(|st| {
+            let (c_st, _) = symmetry::canonicalize_state(&mprog, st);
+            *mconc.state_ids.get(&c_st).expect("canonical state reachable")
+        })
+        .collect();
+    let minit: Vec<bool> = (0..mn).map(|i| i < mconc.num_roots).collect();
+    let medges: Vec<JsonVal> = mconc
+        .edges
+        .iter()
+        .enumerate()
+        .flat_map(|(u, outs)| outs.iter().map(move |&(_, v)| json!([u, v])))
+        .collect();
+    let minv_expr = match &mprog.properties[0] {
+        jaquay_ir::IrProperty::Invariant { expr, .. } => expr,
+        _ => unreachable!(),
+    };
+    let mopen_vid = mprog.vars.iter().position(|v| v.name == "opened").unwrap();
+    let mpred: Vec<bool> = mconc
+        .states
+        .iter()
+        .map(|s| eval_bool(minv_expr, EvalCtx::new(&mprog, s)).unwrap_or(false))
+        .collect();
+    let mended: Vec<bool> = mconc
+        .states
+        .iter()
+        .map(|s| s.vars[mopen_vid] == Value::Bool(true))
+        .collect();
+    let Some(mres) = run_lean_batch(&[json!({
+        "kind": "quotient_bisim",
+        "n": mn,
+        "init": minit,
+        "edges": medges,
+        "canon": mcanon,
+        "pred": mpred,
+        "ended": mended,
+        "goal": mended
+    })]) else {
+        return;
+    };
+    assert_eq!(mres[0]["lift_ok"].as_bool(), Some(true));
+    assert_eq!(mres[0]["pred_inv"].as_bool(), Some(true));
+    assert_eq!(mres[0]["ended_inv"].as_bool(), Some(true));
+    assert_eq!(mres[0]["goal_inv"].as_bool(), Some(true));
+    assert_eq!(mres[0]["concrete_safe"].as_bool(), Some(true));
+    assert_eq!(mres[0]["quotient_safe"].as_bool(), Some(true));
+    assert_eq!(mres[0]["concrete_no_softlock"].as_bool(), Some(true));
+    assert_eq!(mres[0]["quotient_no_softlock"].as_bool(), Some(true));
     assert_eq!(res[0]["concrete_no_softlock"].as_bool(), Some(true));
 }
 

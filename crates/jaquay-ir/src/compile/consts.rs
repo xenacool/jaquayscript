@@ -398,6 +398,14 @@ fn resolve_type_inner(
                     "{ctx}: map values must be scalar (bool, int[lo..hi], enum, region)"
                 )));
             }
+            if let IrType::Enum(veid) = vty
+                && sym.enums[veid as usize].symmetric
+            {
+                return Err(CompileError::Check(format!(
+                    "{ctx}: map value type cannot be symmetric enum '{}' (breaks symmetry canonicalization; use symmetric enum as map key, set element, or list element)",
+                    sym.enums[veid as usize].name
+                )));
+            }
             let keys = sym.enums[kid as usize].variants.len() as u128;
             let bits = keys * sym.entry_bits(&vty) as u128;
             if bits > 64 {

@@ -292,3 +292,135 @@ no_softlock Winnable: AG (!goal => EF goal);
         prop_assert!(r_por.states_explored <= r_sym.states_explored);
     }
 }
+
+#[test]
+fn symmetric_enum_rejected_in_map_value_position() {
+    let map_other_to_sym = r#"
+        enum Slot { Left, Right }
+        symmetric enum Relic { A, B }
+        state {
+            assigned: map<Slot, Relic> = { _: A };
+        }
+    "#;
+    let ast = parse_program(map_other_to_sym).expect("parse map<Other, Sym>");
+    let err = compile_program(&ast).expect_err("map<Other, Sym> must be rejected");
+    assert!(
+        err.to_string().contains("map value type cannot be symmetric enum"),
+        "unexpected error: {err}"
+    );
+
+    let map_sym_to_sym = r#"
+        symmetric enum KeyA { A1, A2 }
+        symmetric enum ValB { B1, B2 }
+        state {
+            pairing: map<KeyA, ValB> = { _: B1 };
+        }
+    "#;
+    let ast2 = parse_program(map_sym_to_sym).expect("parse map<SymA, SymB>");
+    let err2 = compile_program(&ast2).expect_err("map<SymA, SymB> must be rejected");
+    assert!(
+        err2.to_string().contains("map value type cannot be symmetric enum"),
+        "unexpected error: {err2}"
+    );
+}
+
+#[test]
+fn canonicalize_state_is_orbit_unique_and_idempotent_across_all_s3_permutations() {
+    let src = r#"
+        symmetric enum Relic { A, B, C }
+        region Shrine;
+        state {
+            loc: region = Shrine;
+            pool: set<Relic> = {A, B, C};
+            charge: map<Relic, int[0..2]> = { _: 0 };
+            order: list<Relic, 2> = [];
+        }
+        action Draw() {
+            requires !is_empty(pool) && len(order) < 2;
+            modifies pool, charge, order;
+            sample r from pool {
+                charge[r] = 1;
+                order = append(order, r);
+            }
+        }
+        title: Altar
+        location: Shrine
+        modifies: charge
+        ---
+        -> Boost
+            Altar: "The relics hum."
+        ===
+    "#;
+    let ast = parse_program(src).expect("parse");
+    let prog = compile_program(&ast).expect("compile");
+    let graph = jaquay_checker::StateGraph::explore_with_options(
+        &prog,
+        CheckOptions {
+            max_states: 5000,
+            use_symmetry: false,
+            use_por: false,
+        },
+    );
+    assert!(!graph.truncated);
+
+    // Every permutation in S_3 applied to `pool`, `charge`, `order` must yield the same canonical state.
+    let s3: [[u16; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let pool_vid = prog.vars.iter().position(|v| v.name == "pool").unwrap();
+    let charge_vid = prog.vars.iter().position(|v| v.name == "charge").unwrap();
+    let order_vid = prog.vars.iter().position(|v| v.name == "order").unwrap();
+    let charge_vty = match &prog.vars[charge_vid].ty {
+        jaquay_ir::IrType::Map { value, .. } => value.as_ref().clone(),
+        _ => unreachable!(),
+    };
+
+    for st in &graph.states {
+        let (canon, _) = jaquay_checker::symmetry::canonicalize_state(&prog, st);
+        let (canon2, _) = jaquay_checker::symmetry::canonicalize_state(&prog, &canon);
+        assert_eq!(canon2, canon, "canonicalize_state must be idempotent");
+
+        for p in &s3 {
+            let mut perm_st = st.clone();
+            let permute_vars = |vars: &mut [jaquay_ir::Value]| {
+                if let jaquay_ir::Value::Set(bits) = vars[pool_vid] {
+                    let mut nb = jaquay_ir::BitSet256::EMPTY;
+                    for k in 0..3u16 {
+                        if bits.contains(k as u32) {
+                            nb.set(p[k as usize] as u32);
+                        }
+                    }
+                    vars[pool_vid] = jaquay_ir::Value::Set(nb);
+                }
+                if let jaquay_ir::Value::Map(packed) = vars[charge_vid] {
+                    let mut np = 0u64;
+                    for k in 0..3u16 {
+                        let e = prog.map_get(&charge_vty, packed, k);
+                        np = prog.map_set(&charge_vty, np, p[k as usize], e).unwrap();
+                    }
+                    vars[charge_vid] = jaquay_ir::Value::Map(np);
+                }
+                if let jaquay_ir::Value::List { len, mut elems } = vars[order_vid] {
+                    for slot in &mut elems[..(len as usize)] {
+                        *slot = p[*slot as usize];
+                    }
+                    vars[order_vid] = jaquay_ir::Value::List { len, elems };
+                }
+            };
+            permute_vars(perm_st.vars.as_mut_slice());
+            if let Some(ref mut d) = perm_st.dialogue {
+                permute_vars(d.entry_vars.as_mut_slice());
+            }
+            let (canon_p, _) = jaquay_checker::symmetry::canonicalize_state(&prog, &perm_st);
+            assert_eq!(
+                canon_p, canon,
+                "S_3 permutation {p:?} broke canonical orbit uniqueness"
+            );
+        }
+    }
+}

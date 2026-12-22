@@ -69,27 +69,65 @@ impl EnumPerm {
     }
 }
 
-fn value_sort_key(v: Value) -> (u8, i64) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ValueSortKey {
+    Bool(bool),
+    Int(i64),
+    Enum(u16),
+    Region(u16),
+    Set([u64; 4]),
+    Map(u64),
+    List(u8, [u16; 16]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SigAtom {
+    SetBit(bool),
+    MapVal(ValueSortKey),
+    ListPosMask(u16),
+}
+
+fn value_sort_key(v: Value) -> ValueSortKey {
     match v {
-        Value::Bool(b) => (0, b as i64),
-        Value::Int(n) => (1, n),
-        Value::Enum(e) => (2, e as i64),
-        Value::Region(r) => (3, r as i64),
-        Value::Set(s) => {
-            let w = s.words();
-            let h = w[0]
-                ^ w[1].rotate_left(13)
-                ^ w[2].rotate_left(29)
-                ^ w[3].rotate_left(47);
-            (4, h as i64)
-        }
-        Value::Map(m) => (5, m as i64),
-        Value::List { len, elems } => {
-            let mut h: u64 = len as u64;
-            for &x in &elems[..(len as usize).min(16)] {
-                h = h.wrapping_mul(31).wrapping_add(x as u64);
+        Value::Bool(b) => ValueSortKey::Bool(b),
+        Value::Int(n) => ValueSortKey::Int(n),
+        Value::Enum(e) => ValueSortKey::Enum(e),
+        Value::Region(r) => ValueSortKey::Region(r),
+        Value::Set(s) => ValueSortKey::Set(s.words()),
+        Value::Map(m) => ValueSortKey::Map(m),
+        Value::List { len, elems } => ValueSortKey::List(len, elems),
+    }
+}
+
+fn push_variant_signature(
+    prog: &CompiledProgram,
+    vars: &[Value],
+    eid: u16,
+    k: u16,
+    sig: &mut Vec<SigAtom>,
+) {
+    for (var, &val) in prog.vars.iter().zip(vars.iter()) {
+        match (&var.ty, val) {
+            (IrType::Set(seid), Value::Set(bits)) if *seid == eid => {
+                sig.push(SigAtom::SetBit(bits.contains(k as u32)));
             }
-            (6, h as i64)
+            (IrType::Map { key, value }, Value::Map(packed)) if *key == eid => {
+                sig.push(SigAtom::MapVal(value_sort_key(
+                    prog.map_get(value, packed, k),
+                )));
+            }
+            (IrType::List { elem, .. }, Value::List { len, elems })
+                if matches!(elem.as_ref(), IrType::Enum(seid) if *seid == eid) =>
+            {
+                let mut pos_mask = 0u16;
+                for (i, &slot) in elems[..(len as usize).min(16)].iter().enumerate() {
+                    if slot == k {
+                        pos_mask |= 1u16 << i;
+                    }
+                }
+                sig.push(SigAtom::ListPosMask(pos_mask));
+            }
+            _ => {}
         }
     }
 }
@@ -160,61 +198,17 @@ pub fn canonicalize_state(
             continue;
         }
 
-        // Build lexicographic signature for each variant `k in 0..n` across every
-        // `set<E>` and `map<E, V>` variable in `canon.vars` and `dialogue.entry_vars`.
-        let mut sigs: Vec<(Vec<(u8, i64)>, u16)> = (0..n)
+        // Build exact lexicographic signature for each variant `k in 0..n` across every
+        // `set<E>`, `map<E, V>`, and `list<E, N>` variable in `canon.vars` and `dialogue.entry_vars`.
+        let mut sigs: Vec<(Vec<SigAtom>, u16)> = (0..n)
             .map(|k| {
+                let k_u16 = k as u16;
                 let mut sig = Vec::new();
-                for (var, &val) in prog.vars.iter().zip(canon.vars.iter()) {
-                    match (&var.ty, val) {
-                        (IrType::Set(seid), Value::Set(bits)) if *seid == eid => {
-                            let bit = i64::from(bits.contains(k as u32));
-                            sig.push((0, bit));
-                        }
-                        (IrType::Map { key, value }, Value::Map(packed)) if *key == eid => {
-                            sig.push(value_sort_key(prog.map_get(value, packed, k as u16)));
-                        }
-                        (IrType::List { elem, .. }, Value::List { len, elems })
-                            if matches!(elem.as_ref(), IrType::Enum(seid) if *seid == eid) =>
-                        {
-                            let mut pos_mask = 0i64;
-                            for (i, &slot) in elems[..(len as usize).min(16)].iter().enumerate() {
-                                if slot == k as u16 {
-                                    pos_mask |= 1i64 << i;
-                                }
-                            }
-                            sig.push((6, pos_mask));
-                        }
-                        _ => {}
-                    }
-                }
+                push_variant_signature(prog, &canon.vars, eid, k_u16, &mut sig);
                 if let Some(ref d) = canon.dialogue {
-                    for (var, &val) in prog.vars.iter().zip(d.entry_vars.iter()) {
-                        match (&var.ty, val) {
-                            (IrType::Set(seid), Value::Set(bits)) if *seid == eid => {
-                                let bit = i64::from(bits.contains(k as u32));
-                                sig.push((0, bit));
-                            }
-                            (IrType::Map { key, value }, Value::Map(packed)) if *key == eid => {
-                                sig.push(value_sort_key(prog.map_get(value, packed, k as u16)));
-                            }
-                            (IrType::List { elem, .. }, Value::List { len, elems })
-                                if matches!(elem.as_ref(), IrType::Enum(seid) if *seid == eid) =>
-                            {
-                                let mut pos_mask = 0i64;
-                                for (i, &slot) in elems[..(len as usize).min(16)].iter().enumerate()
-                                {
-                                    if slot == k as u16 {
-                                        pos_mask |= 1i64 << i;
-                                    }
-                                }
-                                sig.push((6, pos_mask));
-                            }
-                            _ => {}
-                        }
-                    }
+                    push_variant_signature(prog, &d.entry_vars, eid, k_u16, &mut sig);
                 }
-                (sig, k as u16)
+                (sig, k_u16)
             })
             .collect();
 
@@ -328,4 +322,51 @@ pub fn lift_concrete_trace(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jaquay_ir::BitSet256;
+    use proptest::prelude::*;
+
+    fn arb_value() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            any::<bool>().prop_map(Value::Bool),
+            any::<i64>().prop_map(Value::Int),
+            any::<u16>().prop_map(Value::Enum),
+            any::<u16>().prop_map(Value::Region),
+            any::<[u64; 4]>().prop_map(|w| Value::Set(BitSet256(w))),
+            any::<u64>().prop_map(Value::Map),
+            (0u8..=16u8, any::<[u16; 16]>()).prop_map(|(len, elems)| Value::List { len, elems }),
+        ]
+    }
+
+    #[test]
+    fn value_sort_key_distinguishes_former_xor_rotate_and_poly_hash_collisions() {
+        // Former `Value::Set` hash `w0 ^ w1.rotate_left(13)` gave 0 for both sets below:
+        let s1 = Value::Set(BitSet256([0, 0, 0, 0]));
+        let s2 = Value::Set(BitSet256([1u64 << 13, 1, 0, 0]));
+        assert_ne!(s1, s2);
+        assert_ne!(value_sort_key(s1), value_sort_key(s2));
+
+        // Former `Value::List` rolling hash `h * 31 + x` collided on [0, 31] vs [1, 0]:
+        let mut e1 = [0u16; 16];
+        e1[0] = 0;
+        e1[1] = 31;
+        let mut e2 = [0u16; 16];
+        e2[0] = 1;
+        e2[1] = 0;
+        let l1 = Value::List { len: 2, elems: e1 };
+        let l2 = Value::List { len: 2, elems: e2 };
+        assert_ne!(l1, l2);
+        assert_ne!(value_sort_key(l1), value_sort_key(l2));
+    }
+
+    proptest! {
+        #[test]
+        fn value_sort_key_is_strictly_injective(v1 in arb_value(), v2 in arb_value()) {
+            prop_assert_eq!(value_sort_key(v1) == value_sort_key(v2), v1 == v2);
+        }
+    }
 }
