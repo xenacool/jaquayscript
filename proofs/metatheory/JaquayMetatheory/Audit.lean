@@ -143,6 +143,9 @@ zero `Lean.ofReduceBool`, and zero custom/native axioms.
 #print axioms JaquayMetatheory.Cert.checkSafetyCert_sound
 #print axioms JaquayMetatheory.Cert.checkSafetyRefutationCert_sound
 #print axioms JaquayMetatheory.Cert.checkNoSoftlockCert_sound
+#print axioms JaquayMetatheory.Cert.checkNoSoftlockRefutationCert_sound
+#print axioms JaquayMetatheory.Cert.checkDeadlockFreeCert_sound
+#print axioms JaquayMetatheory.Cert.checkDeadlockFreeRefutationCert_sound
 #print axioms JaquayMetatheory.Cert.checkMdpMaxUpper_sound
 #print axioms JaquayMetatheory.Cert.checkMdpMaxLower_sound
 #print axioms JaquayMetatheory.Cert.checkMdpMaxCert_lo_le_hi
@@ -153,6 +156,9 @@ zero `Lean.ofReduceBool`, and zero custom/native axioms.
 #print axioms JaquayMetatheory.Cert.checkMdpSiviCert_max_threshold_sound
 #print axioms JaquayMetatheory.Cert.checkMdpSiviCert_min_sound
 #print axioms JaquayMetatheory.Cert.checkMdpSiviCert_min_threshold_sound
+#print axioms JaquayMetatheory.Cert.checkMdpSiviRefutationCert_max_sound
+#print axioms JaquayMetatheory.Cert.checkMdpSiviRefutationCert_min_sound
+#print axioms JaquayMetatheory.Cert.checkDeadlockStemLeadsTo_sound
 #print axioms JaquayMetatheory.Cert.checkForwardCert_sound
 
 -- Extended Kernel Primitives (Issue #22)

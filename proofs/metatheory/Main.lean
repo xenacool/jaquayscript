@@ -734,7 +734,36 @@ def handleVerifyCert (j : Json) : Except String Json := do
     let valid := checkNoSoftlockCert g
       endedArr.get goalArr.get invArr.get winArr.get rankArr.get
     return Json.mkObj [("cert_kind", toJson certKind), ("valid", toJson valid)]
-  | "mdp_sivi" =>
+  | "no_softlock_refutation" =>
+    let ⟨n, g⟩ ← parseFinGraph j
+    let endedArr ← parseBoolVec j "ended" n
+    let goalArr ← parseBoolVec j "goal" n
+    let trapArr ← parseBoolVec j "trap" n
+    let traceJson ← getArr j "trace"
+    let mut trace : List (Fin n) := []
+    for item in traceJson do
+      let idx ← item.getNat?
+      trace := (← mkFin n idx "no_softlock_refutation.trace") :: trace
+    let valid := checkNoSoftlockRefutationCert g
+      endedArr.get goalArr.get trapArr.get trace.reverse
+    return Json.mkObj [("cert_kind", toJson certKind), ("valid", toJson valid)]
+  | "deadlock_free" =>
+    let ⟨n, g⟩ ← parseFinGraph j
+    let unlessArr ← parseBoolVec j "unless" n
+    let invArr ← parseBoolVec j "inv" n
+    let valid := checkDeadlockFreeCert g unlessArr.get invArr.get
+    return Json.mkObj [("cert_kind", toJson certKind), ("valid", toJson valid)]
+  | "deadlock_free_refutation" =>
+    let ⟨n, g⟩ ← parseFinGraph j
+    let unlessArr ← parseBoolVec j "unless" n
+    let traceJson ← getArr j "trace"
+    let mut trace : List (Fin n) := []
+    for item in traceJson do
+      let idx ← item.getNat?
+      trace := (← mkFin n idx "deadlock_free_refutation.trace") :: trace
+    let valid := checkDeadlockFreeRefutationCert g unlessArr.get trace.reverse
+    return Json.mkObj [("cert_kind", toJson certKind), ("valid", toJson valid)]
+  | "mdp_sivi" | "mdp_sivi_refutation" =>
     let n ← getNat j "n"
     let initJson ← getArr j "init"
     let mut initList : List (Fin n) := []
@@ -789,8 +818,48 @@ def handleVerifyCert (j : Json) : Except String Json := do
       init := initList.reverse
       actions := actsSized.get
     }
-    let valid := checkMdpSiviCert mdp targetArr.get mode
-      loArr.get hiArr.get polArr.get rankArr.get threshold
+    let valid ←
+      if certKind == "mdp_sivi" then
+        .ok (checkMdpSiviCert mdp targetArr.get mode
+          loArr.get hiArr.get polArr.get rankArr.get threshold)
+      else
+        match threshold with
+        | none => .error "mdp_sivi_refutation requires a threshold"
+        | some (op, thr) =>
+          .ok (checkMdpSiviRefutationCert mdp targetArr.get mode
+            loArr.get hiArr.get polArr.get rankArr.get op thr)
+    return Json.mkObj [("cert_kind", toJson certKind), ("valid", toJson valid)]
+  | "fair_lasso_refutation" =>
+    let ⟨n, g⟩ ← parseFinLTS j
+    let F ← parseFairness j
+    let prop ← getStr j "prop"
+    let qArr ← parseBoolVec j "q" n
+    let stem ← parseSteps j "stem" n
+    let cycle ← parseSteps j "cycle" n
+    let valid ← match prop with
+      | "eventually" => .ok (checkFairLassoEventually g F qArr.get stem cycle)
+      | "always_eventually" => .ok (checkFairLassoAlwaysEventually g F qArr.get stem cycle)
+      | "eventually_always" => .ok (checkFairLassoEventuallyAlways g F qArr.get stem cycle)
+      | "leads_to" => do
+        let pArr ← parseBoolVec j "p" n
+        let pIdx ← getNat j "p_idx"
+        .ok (checkFairLassoLeadsTo g F pArr.get qArr.get stem cycle pIdx)
+      | other => .error s!"fair_lasso_refutation: unknown prop '{other}'"
+    return Json.mkObj [("cert_kind", toJson certKind), ("valid", toJson valid)]
+  | "deadlock_stem_refutation" =>
+    let ⟨n, g⟩ ← parseFinLTS j
+    let prop ← getStr j "prop"
+    let qArr ← parseBoolVec j "q" n
+    let stem ← parseSteps j "stem" n
+    let endIdx ← getNat j "end_state"
+    let endState ← mkFin n endIdx "deadlock_stem_refutation.end_state"
+    let valid ← match prop with
+      | "eventually" => .ok (checkDeadlockStemEventually g qArr.get stem endState)
+      | "leads_to" => do
+        let pArr ← parseBoolVec j "p" n
+        let pIdx ← getNat j "p_idx"
+        .ok (checkDeadlockStemLeadsTo g pArr.get qArr.get stem endState pIdx)
+      | other => .error s!"deadlock_stem_refutation: unknown prop '{other}'"
     return Json.mkObj [("cert_kind", toJson certKind), ("valid", toJson valid)]
   | "forward_absorption" =>
     let n ← getNat j "n"

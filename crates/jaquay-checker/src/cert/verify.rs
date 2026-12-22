@@ -7,24 +7,62 @@ use super::*;
 // 6. Tier-3 Fast Checked-`i128` Rust Mirror Verifier (Exact Parity with `Cert.lean`)
 // ---------------------------------------------------------------------------
 
-fn check_inductive_rust(n: usize, init: &[bool], adj: &[Vec<usize>], inv: &[bool]) -> Result<bool, String> {
-    if init.len() != n || adj.len() != n || inv.len() != n {
-        return Err("graph vector length mismatch".into());
-    }
-    for s in 0..n {
-        if init[s] && !inv[s] {
-            return Ok(false);
+struct GraphView<'a> {
+    n: usize,
+    init: &'a [bool],
+    adj: &'a [Vec<usize>],
+}
+
+impl GraphView<'_> {
+    fn check_inductive(&self, inv: &[bool]) -> Result<bool, String> {
+        if self.init.len() != self.n || self.adj.len() != self.n || inv.len() != self.n {
+            return Err("graph vector length mismatch".into());
         }
-        for &t in &adj[s] {
-            if t >= n {
-                return Err(format!("edge target {t} out of bounds for n={n}"));
-            }
-            if inv[s] && !inv[t] {
+        for s in 0..self.n {
+            if self.init[s] && !inv[s] {
                 return Ok(false);
             }
+            for &t in &self.adj[s] {
+                if t >= self.n {
+                    return Err(format!("edge target {t} out of bounds for n={}", self.n));
+                }
+                if inv[s] && !inv[t] {
+                    return Ok(false);
+                }
+            }
         }
+        Ok(true)
     }
-    Ok(true)
+
+    fn check_trace_valid(&self, trace: &[usize]) -> Result<Option<usize>, String> {
+        if self.init.len() != self.n || self.adj.len() != self.n {
+            return Err("graph vector length mismatch".into());
+        }
+        for row in self.adj {
+            for &t in row {
+                if t >= self.n {
+                    return Err(format!("edge target {t} out of bounds for n={}", self.n));
+                }
+            }
+        }
+        if trace.is_empty() {
+            return Ok(None);
+        }
+        for &s in trace {
+            if s >= self.n {
+                return Err(format!("trace state {s} out of bounds for n={}", self.n));
+            }
+        }
+        if !self.init[trace[0]] {
+            return Ok(None);
+        }
+        for w in trace.windows(2) {
+            if !self.adj[w[0]].contains(&w[1]) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(*trace.last().unwrap()))
+    }
 }
 
 fn check_mdp_well_formed_rust(n: usize, init: &[usize], actions: &[Vec<Vec<RatEdge>>]) -> Result<bool, String> {
@@ -59,6 +97,147 @@ fn check_mdp_well_formed_rust(n: usize, init: &[usize], actions: &[Vec<Vec<RatEd
     Ok(true)
 }
 
+struct MdpBoundsView<'a> {
+    n: usize,
+    init: &'a [usize],
+    actions: &'a [Vec<Vec<RatEdge>>],
+    target: &'a [bool],
+    mode: MdpOptMode,
+    lo: &'a [Rat],
+    hi: &'a [Rat],
+    policy: &'a [usize],
+    rank: &'a [usize],
+}
+
+fn verify_mdp_bounds_rust(c: &MdpBoundsView<'_>) -> Result<bool, String> {
+    if c.target.len() != c.n
+        || c.lo.len() != c.n
+        || c.hi.len() != c.n
+        || c.policy.len() != c.n
+        || c.rank.len() != c.n
+    {
+        return Err("mdp_sivi vector length mismatch".into());
+    }
+    if !check_mdp_well_formed_rust(c.n, c.init, c.actions)? {
+        return Ok(false);
+    }
+    for s in 0..c.n {
+        if c.lo[s].den == 0 || !c.lo[s].in_unit() || c.hi[s].den == 0 || !c.hi[s].in_unit() {
+            return Ok(false);
+        }
+    }
+    match c.mode {
+        MdpOptMode::Max => {
+            for s in 0..c.n {
+                if c.target[s] {
+                    if !c.hi[s].checked_eqv(Rat::ONE)? {
+                        return Ok(false);
+                    }
+                } else {
+                    for act in &c.actions[s] {
+                        let exp = act_exp_exact(act, c.hi)?;
+                        if !exp.checked_le(c.hi[s])? {
+                            return Ok(false);
+                        }
+                    }
+                    if c.lo[s].is_pos() {
+                        let Some(act) = c.actions[s].get(c.policy[s]) else {
+                            return Ok(false);
+                        };
+                        let exp = act_exp_exact(act, c.lo)?;
+                        if !c.lo[s].checked_le(exp)? {
+                            return Ok(false);
+                        }
+                        let has_drop = act.iter().any(|e| {
+                            e.prob.is_pos()
+                                && (c.target[e.target] || c.rank[e.target] < c.rank[s])
+                        });
+                        if !has_drop {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+        }
+        MdpOptMode::Min => {
+            for s in 0..c.n {
+                if c.target[s] {
+                    if !c.hi[s].checked_eqv(Rat::ONE)? {
+                        return Ok(false);
+                    }
+                } else {
+                    if !c.actions[s].is_empty() {
+                        let Some(act) = c.actions[s].get(c.policy[s]) else {
+                            return Ok(false);
+                        };
+                        let exp = act_exp_exact(act, c.hi)?;
+                        if !exp.checked_le(c.hi[s])? {
+                            return Ok(false);
+                        }
+                    }
+                    if c.lo[s].is_pos() {
+                        if c.actions[s].is_empty() {
+                            return Ok(false);
+                        }
+                        for act in &c.actions[s] {
+                            let exp = act_exp_exact(act, c.lo)?;
+                            if !c.lo[s].checked_le(exp)? {
+                                return Ok(false);
+                            }
+                            let has_drop = act.iter().any(|e| {
+                                e.prob.is_pos()
+                                    && (c.target[e.target] || c.rank[e.target] < c.rank[s])
+                            });
+                            if !has_drop {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+struct LtsView<'a> {
+    n: usize,
+    edges: &'a [[usize; 3]],
+}
+
+impl LtsView<'_> {
+    fn check_edge_chain(&self, steps: &[[usize; 2]], end_state: usize) -> Result<bool, String> {
+        if end_state >= self.n {
+            return Err(format!("end_state {end_state} out of bounds for n={}", self.n));
+        }
+        for &[u, _, v] in self.edges {
+            if u >= self.n || v >= self.n {
+                return Err(format!(
+                    "lts edge [{u}, _, {v}] out of bounds for n={}",
+                    self.n
+                ));
+            }
+        }
+        for &[s, _] in steps {
+            if s >= self.n {
+                return Err(format!("lts step state {s} out of bounds for n={}", self.n));
+            }
+        }
+        for i in 0..steps.len() {
+            let [u, a] = steps[i];
+            let v = if i + 1 < steps.len() {
+                steps[i + 1][0]
+            } else {
+                end_state
+            };
+            if !self.edges.contains(&[u, a, v]) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 /// Fast Tier-3 checked-`i128` Rust mirror of `JaquayMetatheory.Cert` (fails closed on overflow
 /// or malformed certificates; use `verify_bundle_lean` for Tier-2 Lean-proved verification).
 pub fn verify_certificate_rust(cert: &Certificate) -> Result<bool, String> {
@@ -67,39 +246,21 @@ pub fn verify_certificate_rust(cert: &Certificate) -> Result<bool, String> {
             if c.prop.len() != c.n {
                 return Err("safety cert prop length mismatch".into());
             }
-            if !check_inductive_rust(c.n, &c.init, &c.adj, &c.inv)? {
+            let g = GraphView { n: c.n, init: &c.init, adj: &c.adj };
+            if !g.check_inductive(&c.inv)? {
                 return Ok(false);
             }
             Ok((0..c.n).all(|s| !c.inv[s] || c.prop[s]))
         }
         Certificate::SafetyRefutation(c) => {
-            if c.init.len() != c.n || c.adj.len() != c.n || c.prop.len() != c.n {
-                return Err("safety_refutation vector length mismatch".into());
+            if c.prop.len() != c.n {
+                return Err("safety_refutation prop length mismatch".into());
             }
-            for s in 0..c.n {
-                for &t in &c.adj[s] {
-                    if t >= c.n {
-                        return Err(format!("edge target {t} out of bounds for n={}", c.n));
-                    }
-                }
-            }
-            if c.trace.is_empty() {
+            let g = GraphView { n: c.n, init: &c.init, adj: &c.adj };
+            let Some(last) = g.check_trace_valid(&c.trace)? else {
                 return Ok(false);
-            }
-            for &s in &c.trace {
-                if s >= c.n {
-                    return Err(format!("trace state {s} out of bounds for n={}", c.n));
-                }
-            }
-            if !c.init[c.trace[0]] {
-                return Ok(false);
-            }
-            for w in c.trace.windows(2) {
-                if !c.adj[w[0]].contains(&w[1]) {
-                    return Ok(false);
-                }
-            }
-            Ok(!c.prop[*c.trace.last().unwrap()])
+            };
+            Ok(!c.prop[last])
         }
         Certificate::NoSoftlock(c) => {
             if c.ended.len() != c.n
@@ -109,7 +270,8 @@ pub fn verify_certificate_rust(cert: &Certificate) -> Result<bool, String> {
             {
                 return Err("no_softlock vector length mismatch".into());
             }
-            if !check_inductive_rust(c.n, &c.init, &c.adj, &c.inv)? {
+            let g = GraphView { n: c.n, init: &c.init, adj: &c.adj };
+            if !g.check_inductive(&c.inv)? {
                 return Ok(false);
             }
             for s in 0..c.n {
@@ -127,94 +289,58 @@ pub fn verify_certificate_rust(cert: &Certificate) -> Result<bool, String> {
             }
             Ok(true)
         }
-        Certificate::MdpSivi(c) => {
-            if c.target.len() != c.n
-                || c.lo.len() != c.n
-                || c.hi.len() != c.n
-                || c.policy.len() != c.n
-                || c.rank.len() != c.n
-            {
-                return Err("mdp_sivi vector length mismatch".into());
+        Certificate::NoSoftlockRefutation(c) => {
+            if c.ended.len() != c.n || c.goal.len() != c.n || c.trap.len() != c.n {
+                return Err("no_softlock_refutation vector length mismatch".into());
             }
-            if !check_mdp_well_formed_rust(c.n, &c.init, &c.actions)? {
+            let g = GraphView { n: c.n, init: &c.init, adj: &c.adj };
+            let Some(bad) = g.check_trace_valid(&c.trace)? else {
+                return Ok(false);
+            };
+            if c.ended[bad] || !c.trap[bad] {
                 return Ok(false);
             }
             for s in 0..c.n {
-                if c.lo[s].den == 0 || !c.lo[s].in_unit() || c.hi[s].den == 0 || !c.hi[s].in_unit()
-                {
+                if c.trap[s] && (c.goal[s] || c.adj[s].iter().any(|&t| !c.trap[t])) {
                     return Ok(false);
                 }
             }
-            match c.mode {
-                MdpOptMode::Max => {
-                    for s in 0..c.n {
-                        if c.target[s] {
-                            if !c.hi[s].checked_eqv(Rat::ONE)? {
-                                return Ok(false);
-                            }
-                        } else {
-                            for act in &c.actions[s] {
-                                let exp = act_exp_exact(act, &c.hi)?;
-                                if !exp.checked_le(c.hi[s])? {
-                                    return Ok(false);
-                                }
-                            }
-                            if c.lo[s].is_pos() {
-                                let Some(act) = c.actions[s].get(c.policy[s]) else {
-                                    return Ok(false);
-                                };
-                                let exp = act_exp_exact(act, &c.lo)?;
-                                if !c.lo[s].checked_le(exp)? {
-                                    return Ok(false);
-                                }
-                                let has_drop = act.iter().any(|e| {
-                                    e.prob.is_pos()
-                                        && (c.target[e.target] || c.rank[e.target] < c.rank[s])
-                                });
-                                if !has_drop {
-                                    return Ok(false);
-                                }
-                            }
-                        }
-                    }
-                }
-                MdpOptMode::Min => {
-                    for s in 0..c.n {
-                        if c.target[s] {
-                            if !c.hi[s].checked_eqv(Rat::ONE)? {
-                                return Ok(false);
-                            }
-                        } else {
-                            if !c.actions[s].is_empty() {
-                                let Some(act) = c.actions[s].get(c.policy[s]) else {
-                                    return Ok(false);
-                                };
-                                let exp = act_exp_exact(act, &c.hi)?;
-                                if !exp.checked_le(c.hi[s])? {
-                                    return Ok(false);
-                                }
-                            }
-                            if c.lo[s].is_pos() {
-                                if c.actions[s].is_empty() {
-                                    return Ok(false);
-                                }
-                                for act in &c.actions[s] {
-                                    let exp = act_exp_exact(act, &c.lo)?;
-                                    if !c.lo[s].checked_le(exp)? {
-                                        return Ok(false);
-                                    }
-                                    let has_drop = act.iter().any(|e| {
-                                        e.prob.is_pos()
-                                            && (c.target[e.target] || c.rank[e.target] < c.rank[s])
-                                    });
-                                    if !has_drop {
-                                        return Ok(false);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            Ok(true)
+        }
+        Certificate::DeadlockFree(c) => {
+            if c.unless.len() != c.n {
+                return Err("deadlock_free unless length mismatch".into());
+            }
+            let g = GraphView { n: c.n, init: &c.init, adj: &c.adj };
+            if !g.check_inductive(&c.inv)? {
+                return Ok(false);
+            }
+            Ok((0..c.n).all(|s| !c.inv[s] || c.unless[s] || !c.adj[s].is_empty()))
+        }
+        Certificate::DeadlockFreeRefutation(c) => {
+            if c.unless.len() != c.n {
+                return Err("deadlock_free_refutation unless length mismatch".into());
+            }
+            let g = GraphView { n: c.n, init: &c.init, adj: &c.adj };
+            let Some(last) = g.check_trace_valid(&c.trace)? else {
+                return Ok(false);
+            };
+            Ok(!c.unless[last] && c.adj[last].is_empty())
+        }
+        Certificate::MdpSivi(c) => {
+            let view = MdpBoundsView {
+                n: c.n,
+                init: &c.init,
+                actions: &c.actions,
+                target: &c.target,
+                mode: c.mode,
+                lo: &c.lo,
+                hi: &c.hi,
+                policy: &c.policy,
+                rank: &c.rank,
+            };
+            if !verify_mdp_bounds_rust(&view)? {
+                return Ok(false);
             }
             if let Some(thr) = c.threshold {
                 let t = Rat::new(thr.num as i128, thr.den as u128)?;
@@ -273,6 +399,137 @@ pub fn verify_certificate_rust(cert: &Certificate) -> Result<bool, String> {
                 }
             }
             Ok(true)
+        }
+        Certificate::MdpSiviRefutation(c) => {
+            let view = MdpBoundsView {
+                n: c.n,
+                init: &c.init,
+                actions: &c.actions,
+                target: &c.target,
+                mode: c.mode,
+                lo: &c.lo,
+                hi: &c.hi,
+                policy: &c.policy,
+                rank: &c.rank,
+            };
+            if !verify_mdp_bounds_rust(&view)? {
+                return Ok(false);
+            }
+            let t = Rat::new(c.threshold.num as i128, c.threshold.den as u128)?;
+            let mut refuted = false;
+            for &r in &c.init {
+                let strict = match c.threshold.op {
+                    ThresholdOp::Ge => !t.checked_le(c.hi[r])?,
+                    ThresholdOp::Le => !c.lo[r].checked_le(t)?,
+                };
+                if strict {
+                    refuted = true;
+                    break;
+                }
+            }
+            Ok(refuted)
+        }
+        Certificate::FairLassoRefutation(c) => {
+            if c.init.len() != c.n || c.q.len() != c.n {
+                return Err("fair_lasso_refutation vector length mismatch".into());
+            }
+            let Some(&[entry, _]) = c.cycle.first() else {
+                return Ok(false);
+            };
+            let mut all_steps = Vec::with_capacity(c.stem.len() + c.cycle.len());
+            all_steps.extend_from_slice(&c.stem);
+            all_steps.extend_from_slice(&c.cycle);
+            let first_state = c.stem.first().map(|s| s[0]).unwrap_or(entry);
+            if first_state >= c.n || !c.init[first_state] {
+                return Ok(false);
+            }
+            let lts = LtsView { n: c.n, edges: &c.edges };
+            if !lts.check_edge_chain(&all_steps, entry)? {
+                return Ok(false);
+            }
+            for clause in &c.fairness {
+                let taken = c.cycle.iter().any(|&[_, a]| clause.acts.contains(&a));
+                if taken {
+                    continue;
+                }
+                let enabled_at = |s: usize| {
+                    c.edges
+                        .iter()
+                        .any(|&[u, a, _]| u == s && clause.acts.contains(&a))
+                };
+                let ok = match clause.kind.as_str() {
+                    "weak" => c.cycle.iter().any(|&[s, _]| !enabled_at(s)),
+                    "strong" => c.cycle.iter().all(|&[s, _]| !enabled_at(s)),
+                    other => return Err(format!("unknown fairness kind '{other}'")),
+                };
+                if !ok {
+                    return Ok(false);
+                }
+            }
+            match c.prop.as_str() {
+                "eventually" => Ok(all_steps.iter().all(|&[s, _]| !c.q[s])),
+                "always_eventually" => Ok(c.cycle.iter().all(|&[s, _]| !c.q[s])),
+                "eventually_always" => Ok(c.cycle.iter().any(|&[s, _]| !c.q[s])),
+                "leads_to" => {
+                    let Some(p) = &c.p else {
+                        return Err("fair_lasso_refutation leads_to missing 'p'".into());
+                    };
+                    if p.len() != c.n {
+                        return Err("fair_lasso_refutation p length mismatch".into());
+                    }
+                    let Some(p_idx) = c.p_idx else {
+                        return Err("fair_lasso_refutation leads_to missing 'p_idx'".into());
+                    };
+                    if p_idx > c.stem.len() {
+                        return Ok(false);
+                    }
+                    let p_state = all_steps.get(p_idx).map(|s| s[0]).unwrap_or(entry);
+                    Ok(p[p_state] && all_steps[p_idx..].iter().all(|&[s, _]| !c.q[s]))
+                }
+                other => Err(format!("fair_lasso_refutation: unknown prop '{other}'")),
+            }
+        }
+        Certificate::DeadlockStemRefutation(c) => {
+            if c.init.len() != c.n || c.q.len() != c.n {
+                return Err("deadlock_stem_refutation vector length mismatch".into());
+            }
+            if c.end_state >= c.n {
+                return Err(format!("end_state {} out of bounds for n={}", c.end_state, c.n));
+            }
+            let first_state = c.stem.first().map(|s| s[0]).unwrap_or(c.end_state);
+            if first_state >= c.n || !c.init[first_state] {
+                return Ok(false);
+            }
+            let lts = LtsView { n: c.n, edges: &c.edges };
+            if !lts.check_edge_chain(&c.stem, c.end_state)? {
+                return Ok(false);
+            }
+            let is_dead = !c.edges.iter().any(|&[u, _, _]| u == c.end_state);
+            if !is_dead {
+                return Ok(false);
+            }
+            match c.prop.as_str() {
+                "eventually" => Ok(!c.q[c.end_state] && c.stem.iter().all(|&[s, _]| !c.q[s])),
+                "leads_to" => {
+                    let Some(p) = &c.p else {
+                        return Err("deadlock_stem_refutation leads_to missing 'p'".into());
+                    };
+                    if p.len() != c.n {
+                        return Err("deadlock_stem_refutation p length mismatch".into());
+                    }
+                    let Some(p_idx) = c.p_idx else {
+                        return Err("deadlock_stem_refutation leads_to missing 'p_idx'".into());
+                    };
+                    if p_idx > c.stem.len() {
+                        return Ok(false);
+                    }
+                    let p_state = c.stem.get(p_idx).map(|s| s[0]).unwrap_or(c.end_state);
+                    Ok(p[p_state]
+                        && !c.q[c.end_state]
+                        && c.stem[p_idx..].iter().all(|&[s, _]| !c.q[s]))
+                }
+                other => Err(format!("deadlock_stem_refutation: unknown prop '{other}'")),
+            }
         }
         Certificate::ForwardAbsorption(c) => {
             if c.alpha.len() != c.n

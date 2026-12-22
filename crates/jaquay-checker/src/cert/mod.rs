@@ -417,6 +417,38 @@ pub struct NoSoftlockCert {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoSoftlockRefutationCert {
+    pub label: String,
+    pub n: usize,
+    pub init: Vec<bool>,
+    pub adj: Vec<Vec<usize>>,
+    pub ended: Vec<bool>,
+    pub goal: Vec<bool>,
+    pub trap: Vec<bool>,
+    pub trace: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeadlockFreeCert {
+    pub label: String,
+    pub n: usize,
+    pub init: Vec<bool>,
+    pub adj: Vec<Vec<usize>>,
+    pub unless: Vec<bool>,
+    pub inv: Vec<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeadlockFreeRefutationCert {
+    pub label: String,
+    pub n: usize,
+    pub init: Vec<bool>,
+    pub adj: Vec<Vec<usize>>,
+    pub unless: Vec<bool>,
+    pub trace: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MdpSiviCert {
     pub label: String,
     pub n: usize,
@@ -430,6 +462,60 @@ pub struct MdpSiviCert {
     pub rank: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<ThresholdSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MdpSiviRefutationCert {
+    pub label: String,
+    pub n: usize,
+    pub init: Vec<usize>,
+    pub actions: Vec<Vec<Vec<RatEdge>>>,
+    pub target: Vec<bool>,
+    pub mode: MdpOptMode,
+    pub lo: Vec<Rat>,
+    pub hi: Vec<Rat>,
+    pub policy: Vec<usize>,
+    pub rank: Vec<usize>,
+    pub threshold: ThresholdSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertFairClause {
+    pub kind: String,
+    pub acts: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FairLassoRefutationCert {
+    pub label: String,
+    pub n: usize,
+    pub init: Vec<bool>,
+    pub edges: Vec<[usize; 3]>,
+    pub fairness: Vec<CertFairClause>,
+    pub prop: String,
+    pub q: Vec<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p: Option<Vec<bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_idx: Option<usize>,
+    pub stem: Vec<[usize; 2]>,
+    pub cycle: Vec<[usize; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeadlockStemRefutationCert {
+    pub label: String,
+    pub n: usize,
+    pub init: Vec<bool>,
+    pub edges: Vec<[usize; 3]>,
+    pub prop: String,
+    pub q: Vec<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p: Option<Vec<bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_idx: Option<usize>,
+    pub stem: Vec<[usize; 2]>,
+    pub end_state: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -456,7 +542,13 @@ pub enum Certificate {
     Safety(SafetyCert),
     SafetyRefutation(SafetyRefutationCert),
     NoSoftlock(NoSoftlockCert),
+    NoSoftlockRefutation(NoSoftlockRefutationCert),
+    DeadlockFree(DeadlockFreeCert),
+    DeadlockFreeRefutation(DeadlockFreeRefutationCert),
     MdpSivi(MdpSiviCert),
+    MdpSiviRefutation(MdpSiviRefutationCert),
+    FairLassoRefutation(FairLassoRefutationCert),
+    DeadlockStemRefutation(DeadlockStemRefutationCert),
     ForwardAbsorption(ForwardAbsorptionCert),
 }
 
@@ -466,7 +558,13 @@ impl Certificate {
             Certificate::Safety(c) => &c.label,
             Certificate::SafetyRefutation(c) => &c.label,
             Certificate::NoSoftlock(c) => &c.label,
+            Certificate::NoSoftlockRefutation(c) => &c.label,
+            Certificate::DeadlockFree(c) => &c.label,
+            Certificate::DeadlockFreeRefutation(c) => &c.label,
             Certificate::MdpSivi(c) => &c.label,
+            Certificate::MdpSiviRefutation(c) => &c.label,
+            Certificate::FairLassoRefutation(c) => &c.label,
+            Certificate::DeadlockStemRefutation(c) => &c.label,
             Certificate::ForwardAbsorption(c) => &c.label,
         }
     }
@@ -476,7 +574,13 @@ impl Certificate {
             Certificate::Safety(_) => "safety",
             Certificate::SafetyRefutation(_) => "safety_refutation",
             Certificate::NoSoftlock(_) => "no_softlock",
+            Certificate::NoSoftlockRefutation(_) => "no_softlock_refutation",
+            Certificate::DeadlockFree(_) => "deadlock_free",
+            Certificate::DeadlockFreeRefutation(_) => "deadlock_free_refutation",
             Certificate::MdpSivi(_) => "mdp_sivi",
+            Certificate::MdpSiviRefutation(_) => "mdp_sivi_refutation",
+            Certificate::FairLassoRefutation(_) => "fair_lasso_refutation",
+            Certificate::DeadlockStemRefutation(_) => "deadlock_stem_refutation",
             Certificate::ForwardAbsorption(_) => "forward_absorption",
         }
     }

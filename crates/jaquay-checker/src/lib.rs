@@ -44,9 +44,10 @@ pub use builds::{
     PassiveCoverageSummary, audit_builds_explicit, audit_builds_symbolic,
 };
 pub use cert::{
-    BundleVerifyReport, CertVerifyResult, Certificate, CertificateBundle, ExactMdp,
-    ExactMdpAction, ForwardAbsorptionCert, MdpOptMode, MdpSiviCert, NoSoftlockCert,
-    OmittedProperty, Rat, RatEdge,
+    BundleVerifyReport, CertFairClause, CertVerifyResult, Certificate, CertificateBundle,
+    DeadlockFreeCert, DeadlockFreeRefutationCert, DeadlockStemRefutationCert, ExactMdp,
+    ExactMdpAction, FairLassoRefutationCert, ForwardAbsorptionCert, MdpOptMode, MdpSiviCert,
+    MdpSiviRefutationCert, NoSoftlockCert, NoSoftlockRefutationCert, OmittedProperty, Rat, RatEdge,
     SafetyCert, SafetyRefutationCert, ThresholdOp, ThresholdSpec, build_forward_absorption_cert,
     build_mdp_sivi_cert, build_no_softlock_cert, build_safety_or_refutation_cert,
     default_lean_oracle_path, emit_blindspots_certificates, emit_check_certificates,

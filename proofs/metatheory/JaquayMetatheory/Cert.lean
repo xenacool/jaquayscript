@@ -880,6 +880,105 @@ theorem checkNoSoftlockCert_sound {n : Nat} (g : FinGraph n)
     · exact hw
   exact hWinReach (rank s) s rfl hWs
 
+/-- C2 Refutation (`O(n + E)`): finite trace to a reachable non-ended `bad` state inside a
+    step-closed `Trap` region disjoint from `Goal`, proving `¬ NoSoftlock` without trusting BFS. -/
+def checkNoSoftlockRefutationCert {n : Nat} (g : FinGraph n)
+    (Ended Goal Trap : Fin n → Bool) (trace : List (Fin n)) : Bool :=
+  match trace with
+  | [] => false
+  | s0 :: rest =>
+    let bad := traceLast s0 rest
+    g.init s0 && checkTraceChain g s0 rest && !Ended bad && Trap bad &&
+      finAll n (fun s => !Trap s || (!Goal s && (g.adj s).all (fun t => Trap t)))
+
+theorem checkNoSoftlockRefutationCert_sound {n : Nat} (g : FinGraph n)
+    (Ended Goal Trap : Fin n → Bool) (trace : List (Fin n))
+    (h : checkNoSoftlockRefutationCert g Ended Goal Trap trace = true) :
+    ¬ NoSoftlock g.toTS (fun s => Ended s = true) (fun s => Goal s = true) := by
+  cases trace with
+  | nil => simp [checkNoSoftlockRefutationCert] at h
+  | cons s0 rest =>
+    simp only [checkNoSoftlockRefutationCert, Bool.and_eq_true, Bool.not_eq_true',
+      finAll_eq_true, Bool.or_eq_true, List.all_eq_true] at h
+    rcases h with ⟨⟨⟨⟨hInit, hChain⟩, hNotEnd⟩, hTrapBad⟩, hTrapClosed⟩
+    have hReachBad := checkTraceChain_reachable g s0 rest (Reachable.init hInit) hChain
+    have hNoEscape : ∀ s, CanReach g.toTS (fun x => Goal x = true) s → Trap s = true → False := by
+      intro s hCan
+      induction hCan with
+      | @here x hx =>
+        intro hTx
+        rcases hTrapClosed x with hNotTx | ⟨hNotGx, _⟩
+        · rw [hTx] at hNotTx; cases hNotTx
+        · rw [hx] at hNotGx; cases hNotGx
+      | @step x y hEdge _ ih =>
+        intro hTx
+        rcases hTrapClosed x with hNotTx | ⟨_, hAdj⟩
+        · rw [hTx] at hNotTx; cases hNotTx
+        · exact ih (hAdj y hEdge)
+    intro hNS
+    have hNotEndedProp : ¬ (Ended (traceLast s0 rest) = true) := by
+      rw [hNotEnd]; intro hc; cases hc
+    exact hNoEscape (traceLast s0 rest) (hNS (traceLast s0 rest) hReachBad hNotEndedProp) hTrapBad
+
+/-! ## 3b. Deadlock-Freedom & Refutation Certificates (C5) -/
+
+/-- Deadlock-freedom modulo `Unless`: every reachable non-`Unless` state has a successor. -/
+def DeadlockFree {S : Type u} (ts : TransitionSystem S) (Unless : S → Prop) : Prop :=
+  ∀ s, Reachable ts s → ¬ Unless s → ∃ t, ts.step s t
+
+/-- C5: Inductive deadlock-freedom certificate (`O(n + E)`). -/
+def checkDeadlockFreeCert {n : Nat} (g : FinGraph n) (Unless I : Fin n → Bool) : Bool :=
+  checkInductive g I &&
+    finAll n (fun s => !I s || Unless s || !(g.adj s).isEmpty)
+
+theorem checkDeadlockFreeCert_sound {n : Nat} (g : FinGraph n) (Unless I : Fin n → Bool)
+    (h : checkDeadlockFreeCert g Unless I = true) :
+    DeadlockFree g.toTS (fun s => Unless s = true) := by
+  simp only [checkDeadlockFreeCert, Bool.and_eq_true, finAll_eq_true, Bool.or_eq_true,
+    Bool.not_eq_true'] at h
+  rcases h with ⟨hInd, hLive⟩
+  have hReachI := checkInductive_sound g I hInd
+  intro s hReach hNotUnless
+  have hIs := hReachI s hReach
+  rcases hLive s with (hNotI | hUnl) | hNonEmpty
+  · rw [hIs] at hNotI; cases hNotI
+  · exact False.elim (hNotUnless hUnl)
+  · cases hadj : g.adj s with
+    | nil => rw [hadj] at hNonEmpty; simp at hNonEmpty
+    | cons t _ =>
+      refine ⟨t, ?_⟩
+      show t ∈ g.adj s
+      rw [hadj]
+      exact List.mem_cons_self ..
+
+/-- C5 Refutation (`O(n + E)`): finite trace to a reachable terminal non-`Unless` state. -/
+def checkDeadlockFreeRefutationCert {n : Nat} (g : FinGraph n) (Unless : Fin n → Bool)
+    (trace : List (Fin n)) : Bool :=
+  match trace with
+  | [] => false
+  | s0 :: rest =>
+    let last := traceLast s0 rest
+    g.init s0 && checkTraceChain g s0 rest && !Unless last && (g.adj last).isEmpty
+
+theorem checkDeadlockFreeRefutationCert_sound {n : Nat} (g : FinGraph n) (Unless : Fin n → Bool)
+    (trace : List (Fin n))
+    (h : checkDeadlockFreeRefutationCert g Unless trace = true) :
+    ¬ DeadlockFree g.toTS (fun s => Unless s = true) := by
+  cases trace with
+  | nil => simp [checkDeadlockFreeRefutationCert] at h
+  | cons s0 rest =>
+    simp only [checkDeadlockFreeRefutationCert, Bool.and_eq_true, Bool.not_eq_true'] at h
+    rcases h with ⟨⟨⟨hInit, hChain⟩, hNotUnl⟩, hEmpty⟩
+    have hReach := checkTraceChain_reachable g s0 rest (Reachable.init hInit) hChain
+    intro hDF
+    have hNotUnlProp : ¬ (Unless (traceLast s0 rest) = true) := by
+      rw [hNotUnl]; intro hc; cases hc
+    obtain ⟨t, ht⟩ := hDF (traceLast s0 rest) hReach hNotUnlProp
+    have hNil : g.adj (traceLast s0 rest) = [] := List.isEmpty_iff.mp hEmpty
+    show False
+    simp only [FinGraph.toTS, hNil] at ht
+    cases ht
+
 /-! ## 4. Exact Rational MDP / DTMC SIVI Bellman Certificates (C3) -/
 
 /-- Finite MDP on `Fin n` with exact rational transition distributions.
@@ -1650,6 +1749,142 @@ theorem checkMdpSiviCert_min_threshold_sound {n : Nat} (m : FinMdp n) (target : 
   | le =>
     intro r hr k
     exact le_trans (hUpper k r) (hThr r hr)
+
+/-- Exact rational SIVI threshold refutation checker: proves `P_opt` strictly violates `op thr`
+    from at least one initial state `r ∈ m.init` (`hi r < thr` for `>=`, `thr < lo r` for `<=`). -/
+def checkMdpSiviRefutationCert {n : Nat} (m : FinMdp n) (target : Fin n → Bool)
+    (mode : MdpOptMode) (lo hi : Fin n → ExactRat)
+    (pol : Fin n → Nat) (rank : Fin n → Nat)
+    (op : ThresholdOp) (thr : ExactRat) : Bool :=
+  let boundsOk :=
+    match mode with
+    | .max => checkMdpMaxUpper m target hi && checkMdpMaxLower m target lo pol rank
+    | .min => checkMdpMinUpper m target hi pol && checkMdpMinLower m target lo rank
+  let refutedOk :=
+    match op with
+    | .ge => m.init.any (fun r => ltBool (hi r) thr)
+    | .le => m.init.any (fun r => ltBool thr (lo r))
+  boundsOk && refutedOk
+
+theorem checkMdpSiviRefutationCert_max_sound {n : Nat} (m : FinMdp n) (target : Fin n → Bool)
+    (lo hi : Fin n → ExactRat) (pol : Fin n → Nat) (rank : Fin n → Nat)
+    (op : ThresholdOp) (thr : ExactRat)
+    (h : checkMdpSiviRefutationCert m target .max lo hi pol rank op thr = true) :
+    match op with
+    | .ge => ∃ r ∈ m.init, ∀ k, Lt (iterBellman (bellmanMax m target) k r) thr
+    | .le => ∃ r ∈ m.init, ∀ x, IsPolicySuperHarmonic m target pol x → Lt thr (x r) := by
+  simp only [checkMdpSiviRefutationCert, Bool.and_eq_true] at h
+  rcases h with ⟨⟨hU, hL⟩, hRef⟩
+  have hUpper := checkMdpMaxUpper_sound m target hi hU
+  have hLower := checkMdpMaxLower_sound m target lo pol rank hL
+  cases op with
+  | ge =>
+    simp only [List.any_eq_true] at hRef
+    rcases hRef with ⟨r, hr, hlt⟩
+    exact ⟨r, hr, fun k => lt_of_le_of_lt (hUpper k r) ((ltBool_iff _ _).mp hlt)⟩
+  | le =>
+    simp only [List.any_eq_true] at hRef
+    rcases hRef with ⟨r, hr, hlt⟩
+    exact ⟨r, hr, fun x hx => lt_of_lt_of_le ((ltBool_iff _ _).mp hlt) (hLower x hx r)⟩
+
+theorem checkMdpSiviRefutationCert_min_sound {n : Nat} (m : FinMdp n) (target : Fin n → Bool)
+    (lo hi : Fin n → ExactRat) (pol : Fin n → Nat) (rank : Fin n → Nat)
+    (op : ThresholdOp) (thr : ExactRat)
+    (h : checkMdpSiviRefutationCert m target .min lo hi pol rank op thr = true) :
+    match op with
+    | .ge => ∃ r ∈ m.init, ∀ k, Lt (iterBellman (bellmanMin m target) k r) thr
+    | .le => ∃ r ∈ m.init, ∀ σ,
+        (∀ s, (m.actions s).isEmpty = false → σ s < (m.actions s).length) →
+        ∀ x, IsPolicySuperHarmonic m target σ x → Lt thr (x r) := by
+  simp only [checkMdpSiviRefutationCert, Bool.and_eq_true] at h
+  rcases h with ⟨⟨hU, hL⟩, hRef⟩
+  have hUpper := checkMdpMinUpper_sound m target hi pol hU
+  have hLower := checkMdpMinLower_sound m target lo rank hL
+  cases op with
+  | ge =>
+    simp only [List.any_eq_true] at hRef
+    rcases hRef with ⟨r, hr, hlt⟩
+    exact ⟨r, hr, fun k => lt_of_le_of_lt (hUpper k r) ((ltBool_iff _ _).mp hlt)⟩
+  | le =>
+    simp only [List.any_eq_true] at hRef
+    rcases hRef with ⟨r, hr, hlt⟩
+    exact ⟨r, hr, fun σ hσ x hx => lt_of_lt_of_le ((ltBool_iff _ _).mp hlt) (hLower σ hσ x hx r)⟩
+
+/-! ## 4f. Deadlock-Stem Refutation for `P ~> Q` (C6) -/
+
+/-- C6: Validates a deadlocked stem refuting `P ~> Q` under any fairness `F`:
+    state `pIdx ≤ stem.length` satisfies `P`, and from `pIdx` through `endState` every state
+    avoids `Q`, ending in deadlocked `endState`. -/
+def checkDeadlockStemLeadsTo {n : Nat} (g : FinLTS n) (P Q : Fin n → Bool)
+    (stem : List (Fin n × Nat)) (endState : Fin n) (pIdx : Nat) : Bool :=
+  let firstState := match stem with
+    | [] => endState
+    | (s0, _) :: _ => s0
+  g.init firstState &&
+    checkEdgeChain g stem endState &&
+    g.isDeadlocked endState &&
+    decide (pIdx ≤ stem.length) &&
+    P (chainState stem endState pIdx) &&
+    !Q endState &&
+    (stem.drop pIdx).all (fun (s, _) => !Q s)
+
+theorem checkDeadlockStemLeadsTo_sound {n : Nat} (g : FinLTS n) (F : List FinFairClause)
+    (P Q : Fin n → Bool) (stem : List (Fin n × Nat)) (endState : Fin n) (pIdx : Nat)
+    (h : checkDeadlockStemLeadsTo g P Q stem endState pIdx = true) :
+    ¬ LeadsToHolds g.toLTS (F.map FinFairClause.toClause)
+        (fun s => P s = true) (fun s => Q s = true) := by
+  simp only [checkDeadlockStemLeadsTo, Bool.and_eq_true, Bool.not_eq_true',
+    decide_eq_true_eq, List.all_eq_true] at h
+  rcases h with ⟨⟨⟨⟨⟨⟨hInit, hChain⟩, hDead⟩, hPidxLe⟩, hP⟩, hNotEnd⟩, hDropNotQ⟩
+  let D : DeadlockStem g.toLTS := {
+    len := stem.length
+    st := fun i => chainState stem endState i
+    act := fun i => chainAct stem i
+    init := by
+      show g.init (chainState stem endState 0) = true
+      cases stem with
+      | nil => exact hInit
+      | cons hd _ => exact hInit
+    steps := fun i hi => checkEdgeChain_step g stem endState hChain i hi
+    dead := by
+      show Deadlocked g.toLTS (chainState stem endState stem.length)
+      have hEnd : chainState stem endState stem.length = endState := by
+        unfold chainState
+        rw [List.getElem?_eq_none (Nat.le_refl _)]
+      rw [hEnd]
+      exact (g.isDeadlocked_iff endState).mp hDead
+  }
+  intro hLT
+  have hPi : P (D.toRun.st pIdx) = true := by
+    show P (chainState stem endState (min pIdx stem.length)) = true
+    have hmin : min pIdx stem.length = pIdx := Nat.min_eq_left hPidxLe
+    rw [hmin]
+    exact hP
+  obtain ⟨k, hpk, hqk⟩ := hLT D.toRun D.init (D.toRun_fair (F.map FinFairClause.toClause)) pIdx hPi
+  let idx := min k stem.length
+  have hqIdx : Q (chainState stem endState idx) = true := hqk
+  by_cases hlt : idx < stem.length
+  · have hpi : pIdx ≤ idx := by omega
+    have hmem : stem[idx]'hlt ∈ stem.drop pIdx := by
+      have hdrop : (stem.drop pIdx)[idx - pIdx]'(by simp; omega) = stem[idx]'hlt := by
+        rw [List.getElem_drop]
+        congr 1; omega
+      rw [← hdrop]
+      exact List.getElem_mem _
+    have hcs : chainState stem endState idx = (stem[idx]'hlt).1 := by
+      unfold chainState
+      rw [List.getElem?_eq_getElem hlt]
+    rw [hcs] at hqIdx
+    have hf := hDropNotQ (stem[idx]'hlt) hmem
+    rw [hqIdx] at hf
+    cases hf
+  · have heq : idx = stem.length := by omega
+    have hEnd : chainState stem endState stem.length = endState := by
+      unfold chainState
+      rw [List.getElem?_eq_none (Nat.le_refl _)]
+    rw [heq, hEnd] at hqIdx
+    rw [hNotEnd] at hqIdx
+    cases hqIdx
 
 /-! ## 5. Exact Rational Forward Absorption Mass-Flow Certificate (C4) -/
 

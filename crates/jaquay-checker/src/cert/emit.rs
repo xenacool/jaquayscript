@@ -100,15 +100,15 @@ pub fn build_safety_or_refutation_cert(
     }
 }
 
-pub fn build_no_softlock_cert(
+pub fn build_no_softlock_or_refutation_cert(
     label: String,
     graph: &StateGraph,
     ended: Vec<bool>,
     goal: Vec<bool>,
-) -> Option<NoSoftlockCert> {
+) -> Certificate {
     let n = graph.states.len();
     let (init, adj) = graph_adj_and_init(graph);
-    // Compute shortest backward distance from `goal` via BFS on `graph.preds`.
+    // Compute exact backward `EF(goal)` winning set and shortest-distance rank via BFS on `graph.preds`.
     let mut win = vec![false; n];
     let mut rank = vec![0usize; n];
     let mut q = VecDeque::new();
@@ -128,23 +128,378 @@ pub fn build_no_softlock_cert(
             }
         }
     }
-    // Only emit a positive NoSoftlockCert if every non-ended reachable state is in `win`.
-    for s in 0..n {
-        if !ended[s] && !win[s] {
-            return None;
+    if let Some(bad_sid) = (0..n).find(|&s| !ended[s] && !win[s]) {
+        // Complement of backward `EF(goal)` is automatically a step-closed trap disjoint from `goal`.
+        let trap: Vec<bool> = win.iter().map(|&w| !w).collect();
+        let trace = reconstruct_state_trace(graph, bad_sid);
+        Certificate::NoSoftlockRefutation(NoSoftlockRefutationCert {
+            label,
+            n,
+            init,
+            adj,
+            ended,
+            goal,
+            trap,
+            trace,
+        })
+    } else {
+        Certificate::NoSoftlock(NoSoftlockCert {
+            label,
+            n,
+            init,
+            adj,
+            ended,
+            goal,
+            inv: vec![true; n],
+            win,
+            rank,
+        })
+    }
+}
+
+pub fn build_no_softlock_cert(
+    label: String,
+    graph: &StateGraph,
+    ended: Vec<bool>,
+    goal: Vec<bool>,
+) -> Option<NoSoftlockCert> {
+    match build_no_softlock_or_refutation_cert(label, graph, ended, goal) {
+        Certificate::NoSoftlock(c) => Some(c),
+        _ => None,
+    }
+}
+
+pub fn build_deadlock_free_or_refutation_cert(
+    label: String,
+    graph: &StateGraph,
+    unless: Vec<bool>,
+) -> Certificate {
+    let n = graph.states.len();
+    let (init, adj) = graph_adj_and_init(graph);
+    if let Some(bad_sid) = (0..n).find(|&s| !unless[s] && adj[s].is_empty()) {
+        let trace = reconstruct_state_trace(graph, bad_sid);
+        Certificate::DeadlockFreeRefutation(DeadlockFreeRefutationCert {
+            label,
+            n,
+            init,
+            adj,
+            unless,
+            trace,
+        })
+    } else {
+        Certificate::DeadlockFree(DeadlockFreeCert {
+            label,
+            n,
+            init,
+            adj,
+            unless,
+            inv: vec![true; n],
+        })
+    }
+}
+
+struct LtsEncoding {
+    init: Vec<bool>,
+    edges: Vec<[usize; 3]>,
+    label_to_id: HashMap<jaquay_ir::TransitionLabel, usize>,
+    fairness: Vec<CertFairClause>,
+}
+
+fn build_lts_encoding(
+    prog: &CompiledProgram,
+    graph: &StateGraph,
+    fairness: &[jaquay_lang::FairnessClause],
+) -> LtsEncoding {
+    let n = graph.states.len();
+    let mut init = vec![false; n];
+    init[..graph.num_roots.min(n)].fill(true);
+    let mut label_to_id: HashMap<jaquay_ir::TransitionLabel, usize> = HashMap::new();
+    let mut id_to_label: Vec<jaquay_ir::TransitionLabel> = Vec::new();
+    let mut edges: Vec<[usize; 3]> = Vec::new();
+    for (u, outs) in graph.edges.iter().enumerate() {
+        for (lbl, v) in outs {
+            let act_id = *label_to_id.entry(lbl.clone()).or_insert_with(|| {
+                let id = id_to_label.len();
+                id_to_label.push(lbl.clone());
+                id
+            });
+            edges.push([u, act_id, *v]);
         }
     }
-    Some(NoSoftlockCert {
-        label,
-        n,
+    let cert_fairness: Vec<CertFairClause> = fairness
+        .iter()
+        .map(|fc| {
+            let kind = match fc.kind {
+                jaquay_lang::FairnessKind::Weak => "weak",
+                jaquay_lang::FairnessKind::Strong => "strong",
+            }
+            .to_string();
+            let acts: Vec<usize> = id_to_label
+                .iter()
+                .enumerate()
+                .filter(|(_, lbl)| crate::ltl::label_matches_selector(prog, lbl, &fc.action_selector))
+                .map(|(id, _)| id)
+                .collect();
+            CertFairClause { kind, acts }
+        })
+        .collect();
+    LtsEncoding {
         init,
-        adj,
-        ended,
-        goal,
-        inv: vec![true; n],
-        win,
-        rank,
-    })
+        edges,
+        label_to_id,
+        fairness: cert_fairness,
+    }
+}
+
+fn match_label_walk(
+    graph: &StateGraph,
+    label_to_id: &HashMap<jaquay_ir::TransitionLabel, usize>,
+    start: usize,
+    labels: &[jaquay_ir::TransitionLabel],
+    expected_end: usize,
+) -> Option<Vec<[usize; 2]>> {
+    fn dfs(
+        graph: &StateGraph,
+        label_to_id: &HashMap<jaquay_ir::TransitionLabel, usize>,
+        cur: usize,
+        labels: &[jaquay_ir::TransitionLabel],
+        expected_end: usize,
+        acc: &mut Vec<[usize; 2]>,
+    ) -> bool {
+        if labels.is_empty() {
+            return cur == expected_end;
+        }
+        let target_lbl = &labels[0];
+        let Some(&act_id) = label_to_id.get(target_lbl) else {
+            return false;
+        };
+        for (lbl, next) in &graph.edges[cur] {
+            if lbl == target_lbl {
+                acc.push([cur, act_id]);
+                if dfs(graph, label_to_id, *next, &labels[1..], expected_end, acc) {
+                    return true;
+                }
+                acc.pop();
+            }
+        }
+        false
+    }
+    let mut acc = Vec::with_capacity(labels.len());
+    if dfs(graph, label_to_id, start, labels, expected_end, &mut acc) {
+        Some(acc)
+    } else {
+        None
+    }
+}
+
+fn try_build_temporal_cert(
+    prog: &CompiledProgram,
+    graph: &StateGraph,
+    name: &str,
+    fairness: &[jaquay_lang::FairnessClause],
+    prop: &jaquay_ir::IrLtlProp,
+    nav_cache: &mut NavCache,
+) -> Result<Certificate, OmittedProperty> {
+    let n = graph.states.len();
+    let eval_pred = |e: &IrExpr, nc: &mut NavCache| -> Vec<bool> {
+        let uses_nav = expr_uses_nav(e);
+        (0..n)
+            .map(|s| eval_expr_on_cached(prog, &graph.states[s], s, e, uses_nav, nc))
+            .collect()
+    };
+    let matcher = |l: &jaquay_ir::TransitionLabel, s: &str| {
+        crate::ltl::label_matches_selector(prog, l, s)
+    };
+
+    match prop {
+        jaquay_ir::IrLtlProp::Always(p) => {
+            let p_vec = eval_pred(p, nav_cache);
+            Ok(build_safety_or_refutation_cert(
+                format!("temporal:{name}"),
+                graph,
+                p_vec,
+            ))
+        }
+        jaquay_ir::IrLtlProp::Eventually(q) => {
+            let q_vec = eval_pred(q, nav_cache);
+            let not_q: Vec<bool> = q_vec.iter().map(|&b| !b).collect();
+            let starts: Vec<usize> = (0..graph.num_roots).filter(|&r| not_q[r]).collect();
+            if starts.is_empty() {
+                return Err(OmittedProperty {
+                    label: format!("temporal:{name}"),
+                    kind: "temporal".into(),
+                    reason: "passing LTL property has no completeness certificate yet in Cert.lean"
+                        .into(),
+                });
+            }
+            let allowed = crate::ltl::reachable_within_mask(graph, &starts, &not_q);
+            let Some((entry_sid, cycle_labels)) =
+                crate::ltl::find_fair_cycle_or_stutter_mask(&matcher, graph, &allowed, fairness)
+            else {
+                return Err(OmittedProperty {
+                    label: format!("temporal:{name}"),
+                    kind: "temporal".into(),
+                    reason: "passing LTL property has no completeness certificate yet in Cert.lean"
+                        .into(),
+                });
+            };
+            let (root_sid, stem_labels) =
+                crate::ltl::bfs_path_within(graph, &starts, &not_q, entry_sid)
+                    .unwrap_or((starts[0], Vec::new()));
+            let lts = build_lts_encoding(prog, graph, fairness);
+            let Some(stem) =
+                match_label_walk(graph, &lts.label_to_id, root_sid, &stem_labels, entry_sid)
+            else {
+                return Err(OmittedProperty {
+                    label: format!("temporal:{name}"),
+                    kind: "temporal".into(),
+                    reason: "failed to reconstruct LTS stem steps for refutation certificate"
+                        .into(),
+                });
+            };
+            if cycle_labels.is_empty() {
+                Ok(Certificate::DeadlockStemRefutation(
+                    DeadlockStemRefutationCert {
+                        label: format!("temporal:{name}"),
+                        n,
+                        init: lts.init,
+                        edges: lts.edges,
+                        prop: "eventually".into(),
+                        q: q_vec,
+                        p: None,
+                        p_idx: None,
+                        stem,
+                        end_state: entry_sid,
+                    },
+                ))
+            } else {
+                let Some(cycle) =
+                    match_label_walk(graph, &lts.label_to_id, entry_sid, &cycle_labels, entry_sid)
+                else {
+                    return Err(OmittedProperty {
+                        label: format!("temporal:{name}"),
+                        kind: "temporal".into(),
+                        reason:
+                            "failed to reconstruct LTS cycle steps for refutation certificate"
+                                .into(),
+                    });
+                };
+                Ok(Certificate::FairLassoRefutation(FairLassoRefutationCert {
+                    label: format!("temporal:{name}"),
+                    n,
+                    init: lts.init,
+                    edges: lts.edges,
+                    fairness: lts.fairness,
+                    prop: "eventually".into(),
+                    q: q_vec,
+                    p: None,
+                    p_idx: None,
+                    stem,
+                    cycle,
+                }))
+            }
+        }
+        jaquay_ir::IrLtlProp::LeadsTo(p, q) => {
+            let p_vec = eval_pred(p, nav_cache);
+            let q_vec = eval_pred(q, nav_cache);
+            let not_q: Vec<bool> = q_vec.iter().map(|&b| !b).collect();
+            let starts: Vec<usize> = (0..n).filter(|&i| p_vec[i] && not_q[i]).collect();
+            if starts.is_empty() {
+                return Err(OmittedProperty {
+                    label: format!("temporal:{name}"),
+                    kind: "temporal".into(),
+                    reason: "passing LTL property has no completeness certificate yet in Cert.lean"
+                        .into(),
+                });
+            }
+            let allowed = crate::ltl::reachable_within_mask(graph, &starts, &not_q);
+            let Some((entry_sid, cycle_labels)) =
+                crate::ltl::find_fair_cycle_or_stutter_mask(&matcher, graph, &allowed, fairness)
+            else {
+                return Err(OmittedProperty {
+                    label: format!("temporal:{name}"),
+                    kind: "temporal".into(),
+                    reason: "passing LTL property has no completeness certificate yet in Cert.lean"
+                        .into(),
+                });
+            };
+            let (p_start, tail_labels) =
+                crate::ltl::bfs_path_within(graph, &starts, &not_q, entry_sid)
+                    .unwrap_or((entry_sid, Vec::new()));
+            let prefix_states = reconstruct_state_trace(graph, p_start);
+            let root_sid = prefix_states[0];
+            let prefix_labels = graph.trace_labels_to(p_start);
+            let lts = build_lts_encoding(prog, graph, fairness);
+            let Some(mut stem) =
+                match_label_walk(graph, &lts.label_to_id, root_sid, &prefix_labels, p_start)
+            else {
+                return Err(OmittedProperty {
+                    label: format!("temporal:{name}"),
+                    kind: "temporal".into(),
+                    reason: "failed to reconstruct LTS prefix steps for leads_to refutation".into(),
+                });
+            };
+            let p_idx = stem.len();
+            let Some(tail_steps) =
+                match_label_walk(graph, &lts.label_to_id, p_start, &tail_labels, entry_sid)
+            else {
+                return Err(OmittedProperty {
+                    label: format!("temporal:{name}"),
+                    kind: "temporal".into(),
+                    reason: "failed to reconstruct LTS tail steps for leads_to refutation".into(),
+                });
+            };
+            stem.extend(tail_steps);
+            if cycle_labels.is_empty() {
+                Ok(Certificate::DeadlockStemRefutation(
+                    DeadlockStemRefutationCert {
+                        label: format!("temporal:{name}"),
+                        n,
+                        init: lts.init,
+                        edges: lts.edges,
+                        prop: "leads_to".into(),
+                        q: q_vec,
+                        p: Some(p_vec),
+                        p_idx: Some(p_idx),
+                        stem,
+                        end_state: entry_sid,
+                    },
+                ))
+            } else {
+                let Some(cycle) =
+                    match_label_walk(graph, &lts.label_to_id, entry_sid, &cycle_labels, entry_sid)
+                else {
+                    return Err(OmittedProperty {
+                        label: format!("temporal:{name}"),
+                        kind: "temporal".into(),
+                        reason:
+                            "failed to reconstruct LTS cycle steps for leads_to refutation".into(),
+                    });
+                };
+                Ok(Certificate::FairLassoRefutation(FairLassoRefutationCert {
+                    label: format!("temporal:{name}"),
+                    n,
+                    init: lts.init,
+                    edges: lts.edges,
+                    fairness: lts.fairness,
+                    prop: "leads_to".into(),
+                    q: q_vec,
+                    p: Some(p_vec),
+                    p_idx: Some(p_idx),
+                    stem,
+                    cycle,
+                }))
+            }
+        }
+        jaquay_ir::IrLtlProp::Until(..)
+        | jaquay_ir::IrLtlProp::WeakUntil(..)
+        | jaquay_ir::IrLtlProp::Formula(..) => Err(OmittedProperty {
+            label: format!("temporal:{name}"),
+            kind: "temporal".into(),
+            reason: "general LTL until/formula certificates are not yet supported by Cert.lean"
+                .into(),
+        }),
+    }
 }
 
 pub(super) fn act_exp_exact(edges: &[RatEdge], v: &[Rat]) -> Result<Rat, String> {
@@ -752,17 +1107,12 @@ pub fn emit_check_certificates(
                     if let Some((ended, goal)) =
                         try_decompose_no_softlock(prog, &graph, inner, &mut nav_cache)
                     {
-                        if let Some(cert) =
-                            build_no_softlock_cert(format!("{prefix}:{name}"), &graph, ended, goal)
-                        {
-                            certs.push(Certificate::NoSoftlock(cert));
-                        } else {
-                            omitted_properties.push(OmittedProperty {
-                                label: format!("{prefix}:{name}"),
-                                kind: prefix.into(),
-                                reason: "property failed (softlock detected); refutation certificate not yet supported".into(),
-                            });
-                        }
+                        certs.push(build_no_softlock_or_refutation_cert(
+                            format!("{prefix}:{name}"),
+                            &graph,
+                            ended,
+                            goal,
+                        ));
                     } else if let Some(p_vec) =
                         eval_state_ctl_predicate(prog, &graph, inner, &mut nav_cache)
                     {
@@ -868,7 +1218,6 @@ pub fn emit_check_certificates(
                     den: *den,
                 };
                 let scfg = StatsConfig::default();
-                // Always attach the declared threshold so failing bounds fail closed in Lean/Rust.
                 let cert = build_mdp_sivi_cert(
                     format!("{}:{name}", if is_max { "prob_max" } else { "prob_min" }),
                     mdp,
@@ -878,7 +1227,36 @@ pub fn emit_check_certificates(
                     scfg.max_iters,
                     Some(thr),
                 )?;
-                certs.push(Certificate::MdpSivi(cert));
+                let thr_rat = Rat::new(thr.num as i128, thr.den as u128)?;
+                let strictly_refuted = match thr.op {
+                    ThresholdOp::Ge => cert
+                        .init
+                        .iter()
+                        .any(|&r| !thr_rat.checked_le(cert.hi[r]).unwrap_or(true)),
+                    ThresholdOp::Le => cert
+                        .init
+                        .iter()
+                        .any(|&r| !cert.lo[r].checked_le(thr_rat).unwrap_or(true)),
+                };
+                if strictly_refuted {
+                    certs.push(Certificate::MdpSiviRefutation(MdpSiviRefutationCert {
+                        label: cert.label,
+                        n: cert.n,
+                        init: cert.init,
+                        actions: cert.actions,
+                        target: cert.target,
+                        mode: cert.mode,
+                        lo: cert.lo,
+                        hi: cert.hi,
+                        policy: cert.policy,
+                        rank: cert.rank,
+                        threshold: thr,
+                    }));
+                } else {
+                    // Preserves `threshold: Some(thr)` so passing bounds certify VALID and
+                    // inconclusive straddling intervals fail closed as INVALID.
+                    certs.push(Certificate::MdpSivi(cert));
+                }
             }
             IrProperty::TransitionInvariant { name, .. } => {
                 omitted_properties.push(OmittedProperty {
@@ -887,12 +1265,30 @@ pub fn emit_check_certificates(
                     reason: "transition invariants are not yet supported by Cert.lean".into(),
                 });
             }
-            IrProperty::DeadlockFree { name, .. } => {
-                omitted_properties.push(OmittedProperty {
-                    label: format!("deadlock_free:{name}"),
-                    kind: "deadlock_free".into(),
-                    reason: "deadlock_free certificates are not yet supported by Cert.lean".into(),
-                });
+            IrProperty::DeadlockFree { name, unless } => {
+                let unless_vec: Vec<bool> = match unless {
+                    Some(expr) => {
+                        let uses_nav = expr_uses_nav(expr);
+                        (0..n)
+                            .map(|s| {
+                                eval_expr_on_cached(
+                                    prog,
+                                    &graph.states[s],
+                                    s,
+                                    expr,
+                                    uses_nav,
+                                    &mut nav_cache,
+                                )
+                            })
+                            .collect()
+                    }
+                    None => vec![false; n],
+                };
+                certs.push(build_deadlock_free_or_refutation_cert(
+                    format!("deadlock_free:{name}"),
+                    &graph,
+                    unless_vec,
+                ));
             }
             IrProperty::Reachable { name, .. } => {
                 omitted_properties.push(OmittedProperty {
@@ -901,13 +1297,21 @@ pub fn emit_check_certificates(
                     reason: "existential reachability certificates are not yet supported by Cert.lean".into(),
                 });
             }
-            IrProperty::Temporal { name, .. } => {
-                omitted_properties.push(OmittedProperty {
-                    label: format!("temporal:{name}"),
-                    kind: "temporal".into(),
-                    reason: "LTL/fairness certificates are not yet supported by Cert.lean".into(),
-                });
-            }
+            IrProperty::Temporal {
+                name,
+                fairness,
+                prop: ltl_prop,
+            } => match try_build_temporal_cert(
+                prog,
+                &graph,
+                name,
+                fairness,
+                ltl_prop,
+                &mut nav_cache,
+            ) {
+                Ok(cert) => certs.push(cert),
+                Err(omitted) => omitted_properties.push(omitted),
+            },
             IrProperty::MeaningfulChoice { name, .. } => {
                 omitted_properties.push(OmittedProperty {
                     label: format!("meaningful_choice:{name}"),

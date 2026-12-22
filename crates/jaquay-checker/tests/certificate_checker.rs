@@ -710,10 +710,10 @@ fn cert_6_runtime_violations_fail_closed_across_all_emitters() {
 }
 
 #[test]
-fn cert_7_failing_prob_threshold_not_stripped_and_rejected_both_backends() {
+fn cert_7_failing_prob_threshold_emits_refutation_and_unverified_sivi_fails_closed() {
     // True reach probability of `won` is exactly 1/2.
-    // Both `prob_max >= 9/10` and `prob_min <= 1/4` fail and MUST retain their thresholds
-    // so both Lean and Rust reject the bundle (never silently stamped VALID).
+    // 1. Both `prob_max >= 9/10` and `prob_min <= 1/4` are strictly refuted and emit
+    //    `MdpSiviRefutation` certificates verified by BOTH Lean and Rust.
     let src = r#"
         state {
             done: bool = false;
@@ -737,31 +737,39 @@ fn cert_7_failing_prob_threshold_not_stripped_and_rejected_both_backends() {
     assert_eq!(bundle.certificates.len(), 2);
     assert!(bundle.omitted_properties.is_empty());
     for cert in &bundle.certificates {
-        match cert {
-            Certificate::MdpSivi(c) => {
-                assert!(
-                    c.threshold.is_some(),
-                    "failing threshold must NOT be stripped from {}",
-                    c.label
-                );
-            }
-            other => panic!("expected MdpSivi cert, got {:?}", other.kind_str()),
-        }
+        assert!(
+            matches!(cert, Certificate::MdpSiviRefutation(_)),
+            "expected MdpSiviRefutation for strictly failing threshold, got {:?}",
+            cert.kind_str()
+        );
     }
+    assert_bundle_valid_both(&bundle, "prob_threshold_refutations");
 
-    let bin = oracle_path();
-    let lean_rep = verify_bundle_lean(&bundle, Some(&bin), 20).expect("lean verify ran");
-    let rust_rep = verify_bundle_rust(&bundle).expect("rust verify ran");
-    assert!(!lean_rep.all_valid, "Lean must reject failing prob thresholds");
-    assert!(!rust_rep.all_valid, "Rust must reject failing prob thresholds");
-    assert_eq!(lean_rep.failed, 2);
-    assert_eq!(rust_rep.failed, 2);
+    // 2. Converting the refuted cert back into a positive `MdpSivi` with the failing threshold
+    //    MUST fail closed in both Lean and Rust (never accepted as passing).
+    if let Certificate::MdpSiviRefutation(ref r) = bundle.certificates[0] {
+        let bogus_pass = Certificate::MdpSivi(MdpSiviCert {
+            label: r.label.clone(),
+            n: r.n,
+            init: r.init.clone(),
+            actions: r.actions.clone(),
+            target: r.target.clone(),
+            mode: r.mode,
+            lo: r.lo.clone(),
+            hi: r.hi.clone(),
+            policy: r.policy.clone(),
+            rank: r.rank.clone(),
+            threshold: Some(r.threshold),
+        });
+        assert_cert_rejected_both(bogus_pass, "failing_threshold_as_positive_mdp_sivi");
+    }
 }
 
 #[test]
 fn cert_8_total_property_accounting_and_assumptions_visibility() {
-    // Mixes: passing invariant (cert), failing no_softlock (omitted), deadlock_free (omitted),
-    // temporal (omitted), plus an explicit `assume` tracked in `bundle.assumptions`.
+    // Mixes: passing invariant (`Safety`), failing no_softlock (`NoSoftlockRefutation`),
+    // passing deadlock_free (`DeadlockFree`), and passing temporal (`omitted_properties`),
+    // plus an explicit `assume` tracked in `bundle.assumptions`.
     let src = r#"
         state {
             step: int[0..2] = 0;
@@ -796,14 +804,24 @@ fn cert_8_total_property_accounting_and_assumptions_visibility() {
         prog.properties.len(),
         "every IrProperty must be either certified or explicitly listed in omitted_properties"
     );
-    assert_eq!(bundle.certificates.len(), 1);
-    assert_eq!(bundle.omitted_properties.len(), 3);
+    assert_eq!(bundle.certificates.len(), 3);
+    assert_eq!(bundle.omitted_properties.len(), 1);
     assert!(
         bundle
-            .omitted_properties
+            .certificates
             .iter()
-            .any(|o| o.label == "no_softlock:MustWin" && o.reason.contains("softlock"))
+            .any(|c| matches!(c, Certificate::NoSoftlockRefutation(_))),
+        "failing no_softlock must emit NoSoftlockRefutation"
     );
+    assert!(
+        bundle
+            .certificates
+            .iter()
+            .any(|c| matches!(c, Certificate::DeadlockFree(_))),
+        "passing deadlock_free must emit DeadlockFree"
+    );
+    assert_eq!(bundle.omitted_properties[0].label, "temporal:EventuallyDone");
+    assert_bundle_valid_both(&bundle, "cert_8_mixed_certs");
     assert_eq!(bundle.assumptions, prog.assumptions);
     assert!(!bundle.assumptions.is_empty());
 
@@ -888,4 +906,200 @@ fn cert_9_lean_oracle_main_fails_closed_without_panic_on_malformed_and_deep_json
             .contains("maximum depth"),
         "expected depth error, got: {j2}"
     );
+}
+
+#[test]
+fn cert_10_expanded_cert_kinds_end_to_end_and_adversarial_tamper_probes() {
+    // 1. Failing deadlock_free + failing no_softlock + failing temporal (lasso + deadlock stem)
+    let src = r#"
+        state {
+            s: int[0..3] = 0;
+            done: bool = false;
+        }
+        action SpinA() {
+            requires s == 0;
+            modifies s;
+            s = 1;
+        }
+        action SpinB() {
+            requires s == 1;
+            modifies s;
+            s = 0;
+        }
+        action EnterDeadlock() {
+            requires s == 0;
+            modifies s;
+            s = 2;
+        }
+        action Win() {
+            requires s == 1;
+            modifies s, done;
+            s = 3;
+            done = true;
+        }
+        deadlock_free NeverStuck unless done;
+        no_softlock ReachDone: AG (!done => EF done);
+        temporal AlwaysSpinEventuallyDone: weak_fair(SpinA) => eventually done;
+        temporal LeadsToDone: (s == 1) ~> done;
+    "#;
+    let ast = parse_program(src).expect("parse expanded cert program");
+    let prog = compile_program(&ast).expect("compile expanded cert program");
+    let bundle = emit_check_certificates(&prog, CheckOptions::default())
+        .expect("emit expanded refutation certs");
+    assert_eq!(bundle.certificates.len(), 4);
+    assert!(bundle.omitted_properties.is_empty());
+    assert!(
+        bundle
+            .certificates
+            .iter()
+            .any(|c| matches!(c, Certificate::DeadlockFreeRefutation(_))),
+        "expected DeadlockFreeRefutation"
+    );
+    assert!(
+        bundle
+            .certificates
+            .iter()
+            .any(|c| matches!(c, Certificate::NoSoftlockRefutation(_))),
+        "expected NoSoftlockRefutation"
+    );
+    assert!(
+        bundle.certificates.iter().any(|c| matches!(
+            c,
+            Certificate::FairLassoRefutation(_) | Certificate::DeadlockStemRefutation(_)
+        )),
+        "expected LTL refutation cert"
+    );
+    assert_bundle_valid_both(&bundle, "expanded_refutations");
+
+    // 2. Cyclic-only fair lasso refutation for both `eventually` and `leads_to` (no deadlocks).
+    let lasso_src = r#"
+        state {
+            s: int[0..2] = 0;
+            done: bool = false;
+        }
+        action StepA() {
+            requires s == 0;
+            modifies s;
+            s = 1;
+        }
+        action StepB() {
+            requires s == 1;
+            modifies s;
+            s = 0;
+        }
+        action Finish() {
+            requires s == 1;
+            modifies s, done;
+            s = 2;
+            done = true;
+        }
+        temporal EvDone: weak_fair(StepA) => eventually done;
+        temporal OneLeadsDone: weak_fair(StepA) => ((s == 1) ~> done);
+    "#;
+    let last = parse_program(lasso_src).expect("parse lasso program");
+    let lprog = compile_program(&last).expect("compile lasso program");
+    let lbundle = emit_check_certificates(&lprog, CheckOptions::default())
+        .expect("emit fair lasso refutation certs");
+    assert_eq!(lbundle.certificates.len(), 2);
+    assert!(
+        lbundle
+            .certificates
+            .iter()
+            .all(|c| matches!(c, Certificate::FairLassoRefutation(_))),
+        "expected both temporal properties to emit FairLassoRefutation"
+    );
+    assert_bundle_valid_both(&lbundle, "fair_lasso_refutations");
+
+    // 3. Adversarial tamper probes for every new certificate kind (MUST fail BOTH Lean & Rust).
+    if let Some(Certificate::NoSoftlockRefutation(nsr)) = bundle
+        .certificates
+        .iter()
+        .find(|c| matches!(c, Certificate::NoSoftlockRefutation(_)))
+    {
+        let bad = *nsr.trace.last().unwrap();
+        let mut t = nsr.clone();
+        t.goal[bad] = true;
+        assert_cert_rejected_both(
+            Certificate::NoSoftlockRefutation(t),
+            "ns_refut_goal_inside_trap",
+        );
+
+        let mut t2 = nsr.clone();
+        t2.ended[bad] = true;
+        assert_cert_rejected_both(
+            Certificate::NoSoftlockRefutation(t2),
+            "ns_refut_ended_bad_state",
+        );
+
+        let mut t3 = nsr.clone();
+        if let Some(non_trap) = t3.trap.iter().position(|&b| !b) {
+            t3.adj[bad].push(non_trap);
+            assert_cert_rejected_both(
+                Certificate::NoSoftlockRefutation(t3),
+                "ns_refut_leaking_trap_edge",
+            );
+        }
+    }
+
+    if let Some(Certificate::DeadlockFreeRefutation(dfr)) = bundle
+        .certificates
+        .iter()
+        .find(|c| matches!(c, Certificate::DeadlockFreeRefutation(_)))
+    {
+        let bad = *dfr.trace.last().unwrap();
+        let mut t = dfr.clone();
+        t.unless[bad] = true;
+        assert_cert_rejected_both(
+            Certificate::DeadlockFreeRefutation(t),
+            "df_refut_bad_is_unless",
+        );
+
+        let mut t2 = dfr.clone();
+        t2.adj[bad].push(bad);
+        assert_cert_rejected_both(
+            Certificate::DeadlockFreeRefutation(t2),
+            "df_refut_bad_has_successor",
+        );
+    }
+
+    let bad_df = jaquay_checker::DeadlockFreeCert {
+        label: "bad_df".into(),
+        n: 2,
+        init: vec![true, false],
+        adj: vec![vec![1], vec![]],
+        unless: vec![false, false],
+        inv: vec![true, true],
+    };
+    assert_cert_rejected_both(
+        Certificate::DeadlockFree(bad_df),
+        "df_deadlocked_state_in_inv",
+    );
+
+    if let Certificate::FairLassoRefutation(fl) = &lbundle.certificates[0] {
+        let cyc_state = fl.cycle[0][0];
+        let taken_acts: std::collections::HashSet<usize> =
+            fl.cycle.iter().map(|&[_, a]| a).collect();
+        if let Some(&[_, untaken_act, _]) = fl
+            .edges
+            .iter()
+            .find(|&&[u, a, _]| u == cyc_state && !taken_acts.contains(&a))
+        {
+            let mut t = fl.clone();
+            t.fairness.push(jaquay_checker::CertFairClause {
+                kind: "strong".into(),
+                acts: vec![untaken_act],
+            });
+            assert_cert_rejected_both(
+                Certificate::FairLassoRefutation(t),
+                "fair_lasso_violates_strong_fairness",
+            );
+        }
+
+        let mut t2 = fl.clone();
+        t2.q[cyc_state] = true;
+        assert_cert_rejected_both(
+            Certificate::FairLassoRefutation(t2),
+            "fair_lasso_hits_q_on_cycle",
+        );
+    }
 }

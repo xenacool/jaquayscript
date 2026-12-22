@@ -15,7 +15,7 @@ pub(crate) type Matcher<'a> = &'a dyn Fn(&TransitionLabel, &str) -> bool;
 
 /// Selector forms: `Move(A->B)`, `Name`, `Name::Branch`, `Name(args)`, `Name(args)::Branch`.
 /// A bare `Name` covers every argument tuple and branch (TLA+ fairness of `\E args: Name(args)`).
-fn label_matches_selector(prog: &CompiledProgram, lbl: &TransitionLabel, selector: &str) -> bool {
+pub(crate) fn label_matches_selector(prog: &CompiledProgram, lbl: &TransitionLabel, selector: &str) -> bool {
     match lbl {
         TransitionLabel::Action {
             action_id,
@@ -336,7 +336,7 @@ pub(crate) fn reachable_within(graph: &StateGraph, starts: &[usize], allowed_pre
         .collect()
 }
 
-fn reachable_within_mask(graph: &StateGraph, starts: &[usize], allowed_pred: &[bool]) -> Vec<bool> {
+pub(crate) fn reachable_within_mask(graph: &StateGraph, starts: &[usize], allowed_pred: &[bool]) -> Vec<bool> {
     let mut visited = vec![false; graph.states.len()];
     let mut q = VecDeque::new();
     for &s in starts {
@@ -358,7 +358,7 @@ fn reachable_within_mask(graph: &StateGraph, starts: &[usize], allowed_pred: &[b
 
 /// Multi-source BFS restricted to `allowed` states; returns `(start, labels)` of a shortest path
 /// from some allowed start to `target` that never leaves `allowed`.
-fn bfs_path_within(
+pub(crate) fn bfs_path_within(
     graph: &StateGraph,
     starts: &[usize],
     allowed: &[bool],
@@ -408,7 +408,7 @@ pub(crate) fn find_fair_cycle_or_stutter(
     find_fair_cycle_or_stutter_mask(matcher, graph, &mask, fairness)
 }
 
-fn find_fair_cycle_or_stutter_mask(
+pub(crate) fn find_fair_cycle_or_stutter_mask(
     matcher: Matcher<'_>,
     graph: &StateGraph,
     sub_mask: &[bool],
