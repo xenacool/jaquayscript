@@ -1264,9 +1264,36 @@ impl<'a> SymbolicModel<'a> {
                         self.error_bdd = self.mgr.or(self.error_bdd, oob)?;
                     }
                 }
-                DialogueInstr::Assume(_) => {
-                    frame.pc += 1;
-                    worklist.push_back((frame, steps + 1));
+                DialogueInstr::Assume(expr) => {
+                    let mut err = FALSE;
+                    let ok = {
+                        let dctx = SymDialogueCtx {
+                            visited_bits: frame.visited_bits.clone(),
+                            visit_counts: frame.visit_counts.clone(),
+                            active_node: frame.node_id,
+                        };
+                        self.eval_bool_expr_with_dlg(
+                            &expr,
+                            &frame.vars,
+                            None,
+                            &frame.entry_vars,
+                            &[],
+                            &[],
+                            frame.path_cond,
+                            &mut err,
+                            Some(&dctx),
+                        )?
+                    };
+                    if err != FALSE {
+                        self.error_bdd = self.mgr.or(self.error_bdd, err)?;
+                        let n_err = self.mgr.not(err)?;
+                        frame.path_cond = self.mgr.and(frame.path_cond, n_err)?;
+                    }
+                    frame.path_cond = self.mgr.and(frame.path_cond, ok)?;
+                    if frame.path_cond != FALSE {
+                        frame.pc += 1;
+                        worklist.push_back((frame, steps + 1));
+                    }
                 }
                 DialogueInstr::Emit { args, .. } => {
                     let mut err = FALSE;

@@ -271,3 +271,120 @@ fn symbolic_dialogue_handles_multi_turn_detour_visit_count_at_node_and_contract_
     );
     assert!(sym_b.runtime_errors[0].trace_replayed);
 }
+
+#[test]
+fn dialogue_assume_prunes_false_branches_in_explicit_and_symbolic_and_never_panics_at_runtime() {
+    // 1. State-dependent `<<assume>>` in dialogue prunes false branches identically in
+    //    explicit BFS and symbolic ROBBD, and is tracked in CheckReport + CertificateBundle.
+    let prog = compile_str(
+        r#"
+        region Plaza;
+        state {
+            loc: region = Plaza;
+            x: int[0..2] = 0;
+            bad_reached: bool = false;
+            good_reached: bool = false;
+        }
+        action Bump() {
+            requires x < 2;
+            modifies x;
+            x = x + 1;
+        }
+        title: Gate
+        location: Plaza
+        modifies: bad_reached, good_reached
+        ---
+        -> Check impossible branch
+            <<assume x == 2>>
+            <<set good_reached = true>>
+            <<assume x == 0>>
+            <<set bad_reached = true>>
+        -> Take normal branch
+            <<assume x >= 1>>
+            <<set good_reached = true>>
+        ===
+        invariant BadBranchPruned: !bad_reached;
+        reachable GoodBranchLive: good_reached;
+    "#,
+    );
+    let exp = check_program(&prog, CheckConfig::default());
+    let sym = check_program_symbolic(&prog, SymbolicConfig::default()).expect("symbolic ok");
+    assert_eq!(sym.reachable_states_exact, Some(exp.states_explored as u128));
+    assert!(exp.overall_pass, "explicit should pass: {exp:#?}");
+    assert!(sym.overall_pass, "symbolic should pass: {sym:#?}");
+    assert!(!exp.assumptions.is_empty());
+    assert_eq!(exp.assumptions, sym.assumptions);
+    for (ep, sp) in exp.properties.iter().zip(sym.properties.iter()) {
+        assert_eq!(sp.verdict, ep.verdict, "mismatch on {}", ep.name);
+    }
+    let cert_bundle =
+        jaquay_checker::emit_check_certificates(&prog, jaquay_checker::CheckOptions::default())
+            .expect("emit check certs with dialogue assume");
+    assert_eq!(cert_bundle.assumptions, prog.assumptions);
+
+    // 2. Evaluation error inside `<<assume>>` (division by zero) raises a runtime violation
+    //    in both explicit and symbolic engines rather than silently pruning.
+    let div0_prog = compile_str(
+        r#"
+        region Plaza;
+        state {
+            loc: region = Plaza;
+            d: int[0..1] = 0;
+            flag: bool = false;
+        }
+        title: DivZeroAssume
+        location: Plaza
+        modifies: flag
+        ---
+        <<assume (1 / d) == 1>>
+        <<set flag = true>>
+        ===
+        invariant Ok: !flag || flag;
+    "#,
+    );
+    let exp_err = check_program(&div0_prog, CheckConfig::default());
+    let sym_err =
+        check_program_symbolic(&div0_prog, SymbolicConfig::default()).expect("symbolic ok");
+    assert!(
+        !exp_err.runtime_errors.is_empty(),
+        "explicit must report div-by-zero inside dialogue <<assume>>"
+    );
+    assert!(
+        !sym_err.runtime_errors.is_empty(),
+        "symbolic ROBBD must report div-by-zero inside dialogue <<assume>>"
+    );
+
+    // 3. Direct runtime `advance_dialogue_to_pause` on a violated `<<assume>>` returns
+    //    a RuntimeViolation instead of panicking on an empty branch vector.
+    let pruned_prog = compile_str(
+        r#"
+        region Plaza;
+        state {
+            loc: region = Plaza;
+            ok: bool = false;
+        }
+        title: PrunedDirect
+        location: Plaza
+        modifies: ok
+        ---
+        <<assume ok>>
+        <<set ok = true>>
+        ===
+    "#,
+    );
+    let mut st = pruned_prog.initial_state();
+    st.dialogue = Some(jaquay_ir::DialogueCursor {
+        node_id: 0,
+        pc: 0,
+        detour_stack: 0,
+        entry_node: 0,
+        entry_vars: st.vars.clone(),
+        entry_measure: None,
+        saved_measures: Vec::new(),
+    });
+    let (_st2, _ev, _lines, viol) = jaquay_ir::advance_dialogue_to_pause(&pruned_prog, st);
+    assert!(
+        viol.is_some(),
+        "advance_dialogue_to_pause must fail closed with RuntimeViolation when <<assume>> is false"
+    );
+}

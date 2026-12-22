@@ -521,7 +521,18 @@ pub fn advance_dialogue_to_pause(
     prog: &CompiledProgram,
     state: WorldState,
 ) -> (WorldState, Vec<String>, Vec<EmittedLine>, Option<RuntimeViolation>) {
+    let fallback_state = state.clone();
     let mut branches = advance_dialogue_branches_inner(prog, state, true, None);
+    if branches.is_empty() {
+        return (
+            fallback_state,
+            Vec::new(),
+            Vec::new(),
+            Some(RuntimeViolation::AssertionFailed {
+                context: "dialogue <<assume>> evaluated to false at runtime".into(),
+            }),
+        );
+    }
     let first = branches.remove(0);
     (first.state, first.events, first.lines, first.violation)
 }
@@ -1104,8 +1115,27 @@ fn advance_dialogue_rec(
                 }
                 state.dialogue.as_mut().unwrap().pc += 1;
             }
-            DialogueInstr::Assume(_expr) => {
-                // Already recorded in CompiledProgram.assumptions (I6)
+            DialogueInstr::Assume(expr) => {
+                // Already recorded in CompiledProgram.assumptions (I6); evaluate and prune false branches
+                // to match `IrActionStmt::Assume`.
+                let ok = match eval_bool_inner(
+                    expr,
+                    EvalCtx {
+                        prog,
+                        state: &state,
+                        post_state: None,
+                        old_vars: state.dialogue.as_ref().map(|d| d.entry_vars.as_slice()),
+                        quant_bindings: &[],
+                        locals: &[],
+                    },
+                    None,
+                ) {
+                    Ok(b) => b,
+                    Err(viol) => finish!(Some(viol)),
+                };
+                if !ok {
+                    return;
+                }
                 state.dialogue.as_mut().unwrap().pc += 1;
             }
             DialogueInstr::RecordMatchArm { table_id, arm_idx } => {
