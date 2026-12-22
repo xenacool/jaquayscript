@@ -819,3 +819,73 @@ fn cert_8_total_property_accounting_and_assumptions_visibility() {
     assert!(parsed.assumptions.is_empty());
     assert!(parsed.omitted_properties.is_empty());
 }
+
+#[test]
+fn cert_9_lean_oracle_main_fails_closed_without_panic_on_malformed_and_deep_json() {
+    let bin = oracle_path();
+
+    // 1. Mismatched array lengths in verify_cert (must return structured JSON error, zero stderr panic).
+    let bad_len_payload = serde_json::json!({
+        "queries": [{
+            "kind": "verify_cert",
+            "cert_kind": "safety",
+            "n": 3,
+            "init": [true],
+            "adj": [[0]],
+            "prop": [true, true, true],
+            "inv": [true, true, true]
+        }]
+    });
+    let (st1, out1, err1) = jaquay_checker::cert::run_lean_oracle_batch(
+        &bin,
+        serde_json::to_vec(&bad_len_payload).unwrap(),
+        20,
+    )
+    .expect("lean oracle ran");
+    assert!(!st1.success(), "malformed cert length must fail closed");
+    assert!(
+        err1.is_empty(),
+        "Main.lean must not panic on stderr: {}",
+        String::from_utf8_lossy(&err1)
+    );
+    let j1: serde_json::Value = serde_json::from_slice(&out1).expect("structured JSON error");
+    assert_eq!(j1["ok"].as_bool(), Some(false));
+    assert!(j1["error"].as_str().unwrap_or("").contains("expected length"));
+
+    // 2. Deeply nested CTL formula (> maxCtlDepth = 256) must fail closed via fuel bound.
+    let mut deep = serde_json::json!({ "op": "atom", "id": 0 });
+    for _ in 0..300 {
+        deep = serde_json::json!({ "op": "not", "a": deep });
+    }
+    let deep_payload = serde_json::json!({
+        "queries": [{
+            "kind": "ctl",
+            "n": 1,
+            "init": [true],
+            "edges": [],
+            "atoms": [[true]],
+            "formula": deep
+        }]
+    });
+    let (st2, out2, err2) = jaquay_checker::cert::run_lean_oracle_batch(
+        &bin,
+        serde_json::to_vec(&deep_payload).unwrap(),
+        20,
+    )
+    .expect("lean oracle ran on deep CTL");
+    assert!(!st2.success(), "excessively nested CTL must fail closed");
+    assert!(
+        err2.is_empty(),
+        "Main.lean must not stack-overflow or panic on stderr: {}",
+        String::from_utf8_lossy(&err2)
+    );
+    let j2: serde_json::Value = serde_json::from_slice(&out2).expect("structured JSON error");
+    assert_eq!(j2["ok"].as_bool(), Some(false));
+    assert!(
+        j2["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("maximum depth"),
+        "expected depth error, got: {j2}"
+    );
+}
