@@ -1,0 +1,128 @@
+// JaquayScript Vertical Slice — Mini Jaquays Dungeon
+// Demonstrates:
+//   - Yarn Spinner dialogue (nodes, choices, <<once>>, <<detour>>/<<return>>, <<emit>>, <<assert>>, ensures)
+//   - NavMap topology with loops, one-way ledge shortcut, state-gated vault door, and escape chute
+//   - Host actions modeling real-time combat and puzzle solving with exhaustive outcome enums
+//   - TLA+/Quint Safety, Transition Invariants, CTL Anti-Softlock, Hub Returnability, and LTL+Fairness
+
+enum CombatOutcome { Win, Retreat }
+enum PuzzleOutcome { Solved, Failed }
+enum Item { Key, Torch }
+
+region Entry, Courtyard, Shrine, Vault;
+
+state {
+    loc: region = Entry;
+    lever_pulled: bool = false;
+    guard_alive: bool = true;
+    has_relic: bool = false;
+    gold: int[0..100] = 5;
+    inv: set<Item> = {Torch};
+}
+
+navmap {
+    edge Entry <-> Courtyard when true;
+    edge Entry <-> Shrine when true;
+    // One-way Jaquays ledge drop shortcut from Shrine down into Courtyard
+    edge Shrine -> Courtyard when true;
+    // State-gated Vault door: requires lever + defeated guard + rune key
+    edge Courtyard <-> Vault when lever_pulled && !guard_alive && (Key in inv);
+    // One-way escape chute back to the hub
+    edge Vault -> Entry when true;
+}
+
+action PullLever() {
+    requires at(Courtyard) && !lever_pulled;
+    modifies lever_pulled;
+    ensures lever_pulled;
+    lever_pulled = true;
+    emit LeverPulled;
+}
+
+host action FightGuard() -> CombatOutcome {
+    requires at(Courtyard) && guard_alive;
+    modifies guard_alive, loc;
+    match outcome {
+        Win => {
+            guard_alive = false;
+            emit GuardDefeated;
+        }
+        Retreat => {
+            loc = Entry;
+        }
+    }
+}
+
+host action SolveRunePuzzle() -> PuzzleOutcome {
+    requires at(Shrine) && (Key !in inv);
+    modifies inv, gold;
+    match outcome {
+        Solved => {
+            inv = inv union {Key};
+            gold +|= 5;
+            emit RunePuzzleSolved;
+        }
+        Failed => {
+            // Player can always retry the puzzle without softlocking
+            emit RunePuzzleFailed;
+        }
+    }
+}
+
+title: ShrineSage
+location: Shrine
+requires: true
+modifies: gold
+---
+Sage: Welcome to the sunken shrine, traveler. You carry {gold} gold. #mood:calm #line:sage_01
+-> Ask about the ancient vault <<once>>
+    <<detour AncientHistory>>
+    Sage: Take this blessing for the road. #line:sage_02
+    <<set gold +|= 5>>
+    <<emit SageBlessing>>
+-> Farewell
+    Sage: Mind the drop into the courtyard. #line:sage_03
+===
+
+title: AncientHistory
+requires: true
+modifies:
+---
+Sage: Three seals bind the vault—the courtyard lever, the sentinel, and the rune key. #line:lore_01
+<<return>>
+===
+
+title: VaultKeeper
+location: Vault
+requires: !has_relic
+ensures: gold <= old(gold)
+modifies: has_relic, gold
+---
+Keeper: You breached all three seals. Your purse holds {gold} gold. #mood:impressed #line:vk_01
+-> Claim the relic <<if gold >= 5>> <<once>>
+    <<set gold -= 5>>
+    <<set has_relic = true>>
+    <<assert has_relic>>
+    <<emit GrantRelic>>
+    Keeper: The relic is yours. Take the escape chute back to the surface. #line:vk_02
+-> Leave it for now
+    Keeper: The vault awaits whenever you return. #line:vk_03
+===
+
+// --- Safety, Transition Invariant, and Deadlock Freedom ---
+invariant VaultGuarded: at(Vault) => (lever_pulled && !guard_alive && (Key in inv));
+invariant GoldWithinBudget: gold >= 0 && gold <= 100;
+transition_invariant RelicNeverLost: has_relic => has_relic';
+deadlock_free NeverStuck;
+
+// --- Reachability (No Dead Dialogue / Unreachable Endings) ---
+reachable CanClaimRelic: EF has_relic;
+reachable CanHearAncientLore: EF visited(AncientHistory);
+
+// --- Branching-Time CTL: Anti-Softlock & Jaquays Hub Returnability ---
+no_softlock AlwaysWinnable: AG (!has_relic => EF has_relic);
+ctl AlwaysCanReturnToEntry: AG (!in_dialogue => can_reach(Entry));
+
+// --- Linear-Time Temporal Liveness under Fairness ---
+// If the player keeps trying the lever whenever enabled in Courtyard, they either pull it or leave Courtyard.
+temporal LeverFairProgress: weak_fair(PullLever) => ((at(Courtyard) && !lever_pulled) ~> (lever_pulled || !at(Courtyard)));

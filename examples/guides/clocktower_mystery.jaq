@@ -1,0 +1,75 @@
+// Guide Example: Clocktower Mystery (Rule of Three Clue Graph)
+// Demonstrates a mystery with three independent clues (`clue_ledger`, `clue_mud`,
+// `clue_watch`) and three distinct resolution paths so `jaquay investigate --min-paths 2`
+// verifies zero single-clue bottlenecks and zero orphan clues.
+
+region Square, Belfry, WatchShop, TownHall;
+
+state {
+    loc: region = Square;
+    clue_ledger: bool = false;
+    clue_mud: bool = false;
+    clue_watch: bool = false;
+    case_closed: bool = false;
+}
+
+pure def clue_total(a: bool, b: bool, c: bool) -> int {
+    (if a then 1 else 0) + (if b then 1 else 0) + (if c then 1 else 0)
+}
+
+navmap {
+    edge Square <-> Belfry;
+    edge Square <-> WatchShop;
+    edge Square <-> TownHall;
+}
+
+action InspectBelfryFloor() {
+    requires at(Belfry) && !clue_mud && !case_closed;
+    modifies clue_mud;
+    clue_mud = true;
+    emit ClueFound("mud_tracks");
+}
+
+action CheckWatchmakerBench() {
+    requires at(WatchShop) && !clue_watch && !case_closed;
+    modifies clue_watch;
+    clue_watch = true;
+    emit ClueFound("broken_watch");
+}
+
+action ConfrontBellRinger() {
+    requires at(Belfry) && clue_mud && clue_watch && !case_closed;
+    modifies case_closed;
+    case_closed = true;
+    emit SuspectAccused("belfry");
+}
+
+title: TalkClerk
+location: TownHall
+requires: !case_closed
+modifies: clue_ledger, case_closed
+---
+Clerk: The mayor wants the missing mainspring back before noon. #line:myst_open
+-> Pull the night-shift sign-in ledger <<if !clue_ledger>> <<once>>
+    <<set clue_ledger = true>>
+    Clerk: Funny. The bell ringer signed in twice after midnight. #line:myst_ledger
+-> Match the ledger against the belfry mud <<if clue_ledger && clue_mud>>
+    <<set case_closed = true>>
+    <<emit SuspectAccused("ledger_and_mud")>>
+    Clerk: Muddy boots and a double shift. Call the constable. #line:myst_solve_mud
+-> Match the ledger against the broken pocket watch <<if clue_ledger && clue_watch>>
+    <<set case_closed = true>>
+    <<emit SuspectAccused("ledger_and_watch")>>
+    Clerk: That serial number belongs to the bell ringer. Case closed. #line:myst_solve_watch
+-> Step outside
+    Clerk: Let me know when you have proof. #line:myst_leave
+===
+
+tag HasLedger = clue_ledger;
+tag HasMud = clue_mud;
+tag HasWatch = clue_watch;
+tag CaseClosed = case_closed;
+
+invariant AccusationNeedsProof: case_closed => clue_total(clue_ledger, clue_mud, clue_watch) >= 2;
+reachable CanCloseCase: EF case_closed;
+no_softlock AlwaysSolvable: AG (!case_closed => EF case_closed);

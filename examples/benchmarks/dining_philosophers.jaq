@@ -1,0 +1,84 @@
+// Dining Philosophers — Deadlock-Free Asymmetric Resource-Ordering Solution.
+// 4 philosophers sit in a ring around 4 forks (F0..F3).
+// P0, P1, P2 acquire their left fork then right fork; P3 breaks the cycle
+// by acquiring its right fork (F0) before its left fork (F3).
+// Proves deadlock freedom, fork mutual exclusion, and strong-fair liveness.
+
+region DiningHall;
+
+enum Phil { P0, P1, P2, P3 }
+enum Fork { F0, F1, F2, F3 }
+enum Phase { Thinking, HoldsFirst, Eating }
+
+pure def first_fork(p: Phil) -> Fork =
+    match p {
+        P0 => F0,
+        P1 => F1,
+        P2 => F2,
+        P3 => F0,
+    };
+
+pure def second_fork(p: Phil) -> Fork =
+    match p {
+        P0 => F1,
+        P1 => F2,
+        P2 => F3,
+        P3 => F3,
+    };
+
+state {
+    location: region = DiningHall;
+    phase: map<Phil, Phase> = { P0: Thinking, P1: Thinking, P2: Thinking, P3: Thinking };
+    fork_free: map<Fork, bool> = { F0: true, F1: true, F2: true, F3: true };
+}
+
+action TakeFirst(p: Phil) {
+    requires phase[p] == Thinking && fork_free[first_fork(p)];
+    modifies phase, fork_free;
+    phase[p] = HoldsFirst;
+    fork_free[first_fork(p)] = false;
+}
+
+action TakeSecond(p: Phil) {
+    requires phase[p] == HoldsFirst && fork_free[second_fork(p)];
+    modifies phase, fork_free;
+    phase[p] = Eating;
+    fork_free[second_fork(p)] = false;
+}
+
+action FinishEating(p: Phil) {
+    requires phase[p] == Eating;
+    modifies phase, fork_free;
+    phase[p] = Thinking;
+    fork_free[first_fork(p)] = true;
+    fork_free[second_fork(p)] = true;
+}
+
+// No two adjacent philosophers can eat simultaneously.
+invariant MutualExclusion:
+    !(phase[P0] == Eating && phase[P1] == Eating)
+    && !(phase[P1] == Eating && phase[P2] == Eating)
+    && !(phase[P2] == Eating && phase[P3] == Eating)
+    && !(phase[P3] == Eating && phase[P0] == Eating);
+
+// Conservation of forks: held forks == total forks (4).
+invariant ForkConservation:
+    (count f in Fork :: fork_free[f])
+    + (count p in Phil :: phase[p] == HoldsFirst)
+    + 2 * (count p in Phil :: phase[p] == Eating)
+    == 4;
+
+deadlock_free NoDeadlock;
+reachable P0CanEat: phase[P0] == Eating;
+reachable P3CanEat: phase[P3] == Eating;
+reachable TwoNonAdjacentCanEat: phase[P0] == Eating && phase[P2] == Eating;
+no_softlock P0AlwaysCanEat: AG (EF (phase[P0] == Eating));
+
+// Under strong fairness for P0's acquisition and weak fairness for releasing forks,
+// P0 is guaranteed to eat eventually (no starvation).
+temporal P0StarvationFree:
+    strong_fair(TakeFirst(P0)) && strong_fair(TakeSecond(P0))
+    && weak_fair(FinishEating(P0)) && weak_fair(FinishEating(P1))
+    && weak_fair(FinishEating(P2)) && weak_fair(FinishEating(P3))
+    && strong_fair(TakeSecond(P1)) && strong_fair(TakeSecond(P2)) && strong_fair(TakeSecond(P3))
+    => eventually (phase[P0] == Eating);

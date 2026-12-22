@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../../crates/jaquay-kernel/src",
+    "crate_root": "v1.rs",
+    "crate_name": "jaquay_kernel_v1",
+    "source_files": ["v1.rs"]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [
+      "ret_addr_valid",
+      "encode_ret_addr_raw",
+      "decode_ret_addr_node",
+      "decode_ret_addr_stmt",
+      "checked_mul_safe",
+      "checked_mul_in_bounds",
+      "checked_add_in_bounds",
+      "checked_sub_in_bounds",
+      "bitset256_is_empty",
+      "bitset256_contains",
+      "bitset256_subset",
+      "bitset256_intersects",
+      "bitset256_frame_preserved",
+      "rat_u64_in_unit",
+      "rat_u64_le",
+      "rat_u64_lt",
+      "rat_u64_eq",
+      "rat_interval_valid_u64",
+      "rat_interval_ge_verdict_u64",
+      "rat_interval_le_verdict_u64"
+    ]
+  },
+  "proof": {
+    "source_root": "..",
+    "sources": [
+      { "module": "Spec", "path": "SpecExtended.lean", "role": "specification" },
+      { "module": "Proof", "path": "ProofExtended.lean", "role": "proof" }
+    ]
+  }
+}

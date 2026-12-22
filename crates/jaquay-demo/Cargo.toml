@@ -1,0 +1,12 @@
+[package]
+name = "jaquay-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Playable 2D ASCII dungeon demo powered by JaquayScript's verified generated GameRuntime"
+
+[dependencies]
+jaquay-ir = { workspace = true }
+jaquay-kernel = { workspace = true }
+jaquay-runtime = { workspace = true }
+serde_json = { workspace = true }

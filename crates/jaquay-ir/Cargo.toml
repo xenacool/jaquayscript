@@ -1,0 +1,15 @@
+[package]
+name = "jaquay-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Type-checked finite-state IR and kernel-backed operational semantics for JaquayScript."
+
+[dependencies]
+jaquay-kernel = { workspace = true }
+jaquay-lang = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

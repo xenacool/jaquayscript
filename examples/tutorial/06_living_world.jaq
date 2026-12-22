@@ -1,0 +1,115 @@
+// Tutorial Chapter 6 (Fixed): Mortal Casts, Clocks, and World Phases
+// Adds a backup way to recover the key if the Keeper is dead or hostile,
+// plus `rest_safe`, `deadline_feasible`, and `missable_after` checks.
+
+region Pier, Breakwater, Gatehouse, LanternRoom;
+
+state {
+    loc: region = Pier;
+    has_key: bool = false;
+    saw_buoy: bool = false;
+    beacon_lit: bool = false;
+}
+
+phase storm { Calm, Squall, Gale };
+
+clock Tide {
+    days: 1..2;
+    slots_per_day: 4;
+    init_day: 1;
+    init_slot: 0;
+    fatigue_limit: 6;
+};
+
+actor Keeper {
+    home: Gatehouse;
+    status: Alive;
+    killable: true;
+    stationary: true;
+}
+
+actor Maren {
+    home: Pier;
+    status: Alive;
+    disposition: int[-5..5] = 1;
+    companion: true;
+    in_party: true;
+    killable: false;
+}
+
+tag SawBuoy = saw_buoy;
+tag BeaconLit = beacon_lit;
+
+navmap {
+    edge Pier <-> Gatehouse;
+    edge Pier <-> Breakwater when storm < Gale;
+    edge Gatehouse <-> LanternRoom when has_key;
+}
+
+action RestAtPier() {
+    requires at(Pier) && !beacon_lit && !deadline_passed(Tide) && !exhausted(Tide);
+    modifies Tide;
+    rest(Tide, 1);
+}
+
+action StormWorsens() {
+    requires at(Pier) && storm < Gale && !beacon_lit && !deadline_passed(Tide) && Tide.fatigue < 4;
+    modifies storm, Tide;
+    if storm == Calm {
+        storm = Squall;
+    } else {
+        storm = Gale;
+    }
+    tick(Tide, 1);
+}
+
+action AttackKeeper() {
+    requires present(Keeper) && !beacon_lit && !deadline_passed(Tide);
+    modifies Keeper;
+    kill(Keeper);
+}
+
+// Failsafe: if the Keeper is dead or hostile, pry the spare key out of the gatehouse desk.
+action PrySpareKey() {
+    requires at(Gatehouse) && !alive(Keeper) && !has_key && !beacon_lit && !deadline_passed(Tide);
+    modifies has_key;
+    has_key = true;
+}
+
+title: TalkBreakwaterWatch
+location: Breakwater
+requires: storm < Gale && !saw_buoy && !beacon_lit && !deadline_passed(Tide)
+modifies: saw_buoy
+---
+Lookout: The reef buoy is still blinking while the gale holds off. #line:tut6_buoy
+<<set saw_buoy = true>>
+===
+
+title: AskKeeperForKey
+location: Gatehouse
+requires: present(Keeper) && !has_key && !beacon_lit && !deadline_passed(Tide)
+modifies: has_key
+---
+Keeper: Take the lantern key and hurry up the stairs. #line:tut6_key
+<<set has_key = true>>
+<<interject Maren when storm >= Squall>>
+    Maren: Wind's picking up fast. Let's move! #line:tut6_maren
+<<endinterject>>
+===
+
+action LightBeacon() {
+    requires at(LanternRoom) && !beacon_lit && !deadline_passed(Tide);
+    modifies beacon_lit;
+    beacon_lit = true;
+}
+
+invariant NeverExhausted: !exhausted(Tide);
+rest_safe CanAlwaysRest: clock Tide unless (beacon_lit || deadline_passed(Tide));
+deadline_feasible LightBeforeHighTide: target (beacon_lit) before Tide;
+missable_after(storm >= Gale) strict TalkBreakwaterWatch unless (beacon_lit || deadline_passed(Tide));
+failsafe_completable KeeperFailsafe:
+    goal (beacon_lit)
+    unless (beacon_lit || deadline_passed(Tide))
+    adversary (Dead, Hostile)
+    strike (anywhere)
+    max_kills 1;

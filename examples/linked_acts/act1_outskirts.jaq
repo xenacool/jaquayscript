@@ -1,0 +1,55 @@
+// Linked Multi-Zone Example — Act 1: The Outskirts
+//
+// Proves Act 1 in isolation and exports `(has_pass, gold)` across the BorderGate boundary
+// into `Act2_Catacombs`. Combined with Act 2 & Act 3 via `jaquay check-zones`, global
+// safety and cross-act reachability are verified additively in O(|Act1| + |Act2| + |Act3|).
+
+zone Act1_Outskirts {
+    exports { has_pass, gold };
+    assumes_on_entry: true;
+    exit_when: at(BorderGate) && has_pass;
+    guarantees_on_exit: has_pass && gold >= 1;
+    transitions_to: Act2_Catacombs;
+}
+
+enum Supply { IronKey, Lantern, Ration }
+
+region Camp, Ruins, BorderGate;
+
+state {
+    loc: region = Camp;
+    cache: set<Supply> = {IronKey, Lantern, Ration};
+    drawn: set<Supply> = {};
+    has_pass: bool = false;
+    gold: int[0..2] = 1;
+}
+
+navmap {
+    edge Camp <-> Ruins when true;
+    edge Ruins <-> BorderGate when (IronKey in drawn) || has_pass;
+    edge BorderGate -> Camp when true;
+}
+
+action ScavengeRuins() {
+    requires at(Ruins) && !is_empty(cache);
+    modifies cache, drawn, gold;
+    sample s from cache {
+        drawn = drawn union {s};
+        if s == Ration {
+            gold +|= 1;
+        }
+        emit SupplyFound;
+    }
+}
+
+action ForgePass() {
+    requires at(Ruins) && !has_pass && (IronKey in drawn) && (Lantern in drawn);
+    modifies has_pass;
+    ensures has_pass;
+    has_pass = true;
+    emit PassForged;
+}
+
+invariant CachePartition: is_empty(cache intersect drawn) && (card(cache) + card(drawn) == 3);
+invariant GoldNeverZero: gold >= 1;
+no_softlock CanReachAct1Exit: AG (!(at(BorderGate) && has_pass) => EF (at(BorderGate) && has_pass));

@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/jaquay-kernel",
+    "crates/jaquay-lang",
+    "crates/jaquay-ir",
+    "crates/jaquay-checker",
+    "crates/jaquay-runtime",
+    "crates/jaquay-codegen",
+    "crates/jaquay-cli",
+    "crates/jaquay-demo",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/xenacool/jaquayscript"
+
+[workspace.dependencies]
+jaquay-kernel = { path = "crates/jaquay-kernel" }
+jaquay-lang = { path = "crates/jaquay-lang" }
+jaquay-ir = { path = "crates/jaquay-ir" }
+jaquay-checker = { path = "crates/jaquay-checker" }
+jaquay-runtime = { path = "crates/jaquay-runtime" }
+jaquay-codegen = { path = "crates/jaquay-codegen" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+proptest = "1"

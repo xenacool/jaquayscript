@@ -1,0 +1,87 @@
+// Classic LCR (Le Lann-Chang-Roberts) Unidirectional Ring Leader Election.
+// 4 nodes in a directed ring N0 -> N1 -> N2 -> N3 -> N0 with unique IDs
+// (non-monotonic ring assignment: 2, 4, 1, 3 so messages cross multiple hops).
+// Each node sends its own ID once into its successor's 1-slot inbox,
+// drops incoming IDs smaller than its own, forwards larger IDs, and elects
+// itself leader if its own ID returns around the ring.
+
+region RingNet;
+
+enum Node { N0, N1, N2, N3 }
+
+pure def node_id(n: Node) -> int =
+    match n {
+        N0 => 2,
+        N1 => 4,
+        N2 => 1,
+        N3 => 3,
+    };
+
+pure def next_node(n: Node) -> Node =
+    match n {
+        N0 => N1,
+        N1 => N2,
+        N2 => N3,
+        N3 => N0,
+    };
+
+state {
+    location: region = RingNet;
+    sent: map<Node, bool> = { N0: false, N1: false, N2: false, N3: false };
+    // 0 means empty mailbox; 1..4 holds an in-flight candidate node ID.
+    inbox: map<Node, int[0..4]> = { N0: 0, N1: 0, N2: 0, N3: 0 };
+    is_leader: map<Node, bool> = { N0: false, N1: false, N2: false, N3: false };
+}
+
+action SendOwn(n: Node) {
+    requires !sent[n] && inbox[next_node(n)] == 0;
+    modifies sent, inbox;
+    sent[n] = true;
+    inbox[next_node(n)] = node_id(n);
+}
+
+action Forward(n: Node) {
+    requires inbox[n] > node_id(n) && inbox[next_node(n)] == 0;
+    modifies inbox;
+    inbox[next_node(n)] = inbox[n];
+    inbox[n] = 0;
+}
+
+action DropSmaller(n: Node) {
+    requires inbox[n] > 0 && inbox[n] < node_id(n);
+    modifies inbox;
+    inbox[n] = 0;
+}
+
+action Elect(n: Node) {
+    requires inbox[n] == node_id(n);
+    modifies inbox, is_leader;
+    inbox[n] = 0;
+    is_leader[n] = true;
+}
+
+// At most one leader is ever elected.
+invariant UniqueLeader: (count n in Node :: is_leader[n]) <= 1;
+
+// Only the maximum-ID node (N1, id=4) can ever become leader.
+invariant OnlyMaxIsLeader:
+    !is_leader[N0] && !is_leader[N2] && !is_leader[N3];
+
+// Once a leader is elected, leadership is permanent.
+transition_invariant LeaderPermanent:
+    forall n in Node :: is_leader[n] => is_leader'[n];
+
+// The ring never deadlocks before a leader is elected.
+deadlock_free ProgressUntilElected unless (exists n in Node :: is_leader[n]);
+
+reachable LeaderElected: exists n in Node :: is_leader[n];
+no_softlock CanAlwaysElectLeader: AG (EF (exists n in Node :: is_leader[n]));
+
+// Under weak fairness of ring steps, a leader is eventually elected.
+temporal EventuallyElectsLeader:
+    weak_fair(SendOwn(N1))
+    && weak_fair(Forward(N0)) && weak_fair(Forward(N2)) && weak_fair(Forward(N3))
+    && weak_fair(DropSmaller(N0)) && weak_fair(DropSmaller(N1))
+    && weak_fair(DropSmaller(N2)) && weak_fair(DropSmaller(N3))
+    && weak_fair(Elect(N1))
+    => eventually (exists n in Node :: is_leader[n]);

@@ -1,0 +1,51 @@
+// Tutorial Chapter 3: Writing Dialogue From Scratch
+// Nodes, spoken lines, choices, conditions, once-only choices, detours, and state updates.
+
+region Pier, Gatehouse, LanternRoom;
+
+state {
+    loc: region = Pier;
+    coins: int[0..10] = 5;
+    has_key: bool = false;
+    knows_signal: bool = false;
+    beacon_lit: bool = false;
+}
+
+navmap {
+    edge Pier <-> Gatehouse;
+    edge Gatehouse <-> LanternRoom when has_key;
+}
+
+title: HarborKeeper
+location: Gatehouse
+requires: !beacon_lit
+modifies: coins, has_key, knows_signal
+---
+Keeper: Fog's rolling in thick tonight. #line:tut3_01
+-> Buy the lantern key (5 coins) <<if coins >= 5 && !has_key>> <<once>>
+    <<set coins -= 5>>
+    <<set has_key = true>>
+    Keeper: Keep it dry. The lock sticks in salt air. #line:tut3_02
+-> Ask about the old fog code <<if !knows_signal>> <<once>>
+    <<detour FogCodeLore>>
+-> Leave
+    Keeper: Mind the steps. #line:tut3_03
+===
+
+title: FogCodeLore
+modifies: knows_signal
+---
+Keeper: Three short flashes mean the reef is clear. Two mean stay out. #line:tut3_04
+<<set knows_signal = true>>
+<<return>>
+===
+
+action LightBeacon() {
+    requires at(LanternRoom) && !beacon_lit;
+    modifies beacon_lit;
+    beacon_lit = true;
+}
+
+reachable CanHearLore: EF visited(FogCodeLore);
+reachable CanLightBeacon: EF beacon_lit;
+no_softlock AlwaysWinnable: AG (!beacon_lit => EF beacon_lit);

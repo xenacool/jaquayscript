@@ -1,0 +1,62 @@
+// Dining Philosophers — Deliberate Symmetric-Pickup Deadlock Bug.
+// Every philosopher grabs their left fork first, then waits for their right fork.
+// Must FAIL `deadlock_free NoDeadlock` with a 4-step deadlock counterexample.
+
+region DiningHall;
+
+enum Phil { P0, P1, P2, P3 }
+enum Fork { F0, F1, F2, F3 }
+enum Phase { Thinking, HoldsLeft, Eating }
+
+pure def left_fork(p: Phil) -> Fork =
+    match p {
+        P0 => F0,
+        P1 => F1,
+        P2 => F2,
+        P3 => F3,
+    };
+
+pure def right_fork(p: Phil) -> Fork =
+    match p {
+        P0 => F1,
+        P1 => F2,
+        P2 => F3,
+        P3 => F0,
+    };
+
+state {
+    location: region = DiningHall;
+    phase: map<Phil, Phase> = { P0: Thinking, P1: Thinking, P2: Thinking, P3: Thinking };
+    fork_free: map<Fork, bool> = { F0: true, F1: true, F2: true, F3: true };
+}
+
+action TakeLeft(p: Phil) {
+    requires phase[p] == Thinking && fork_free[left_fork(p)];
+    modifies phase, fork_free;
+    phase[p] = HoldsLeft;
+    fork_free[left_fork(p)] = false;
+}
+
+action TakeRight(p: Phil) {
+    requires phase[p] == HoldsLeft && fork_free[right_fork(p)];
+    modifies phase, fork_free;
+    phase[p] = Eating;
+    fork_free[right_fork(p)] = false;
+}
+
+action FinishEating(p: Phil) {
+    requires phase[p] == Eating;
+    modifies phase, fork_free;
+    phase[p] = Thinking;
+    fork_free[left_fork(p)] = true;
+    fork_free[right_fork(p)] = true;
+}
+
+invariant MutualExclusion:
+    !(phase[P0] == Eating && phase[P1] == Eating)
+    && !(phase[P1] == Eating && phase[P2] == Eating)
+    && !(phase[P2] == Eating && phase[P3] == Eating)
+    && !(phase[P3] == Eating && phase[P0] == Eating);
+
+// This property MUST FAIL: all four grab their left fork and deadlock.
+deadlock_free NoDeadlock;

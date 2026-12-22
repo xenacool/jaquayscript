@@ -1,0 +1,64 @@
+// Linked Multi-Zone Example — Act 3: The Citadel (Terminal Act)
+//
+// Universally verified across EVERY valuation of imported `(has_pass, has_seal)` satisfying
+// `assumes_on_entry: has_pass && has_seal`.
+
+zone Act3_Citadel {
+    imports { has_pass, has_seal };
+    exports { has_crown };
+    assumes_on_entry: has_pass && has_seal;
+    exit_when: has_crown;
+    guarantees_on_exit: has_crown;
+}
+
+enum CombatOutcome { Win, Retreat }
+
+region SpireLanding, ThroneBridge, CrownVault;
+
+state {
+    loc: region = SpireLanding;
+    has_pass: bool = true;
+    has_seal: bool = true;
+    sentinel_hp: int[0..2] = 2;
+    sentinel_alive: bool = true;
+    has_crown: bool = false;
+}
+
+navmap {
+    edge SpireLanding <-> ThroneBridge when has_pass && has_seal;
+    edge ThroneBridge <-> CrownVault when !sentinel_alive;
+    edge CrownVault -> SpireLanding when true;
+}
+
+host action FightSentinel() -> CombatOutcome {
+    requires at(ThroneBridge) && sentinel_alive;
+    modifies sentinel_hp, sentinel_alive, loc;
+    match outcome {
+        Win => {
+            if sentinel_hp == 1 {
+                sentinel_hp = 0;
+                sentinel_alive = false;
+                emit SentinelDefeated;
+            } else {
+                sentinel_hp -= 1;
+                emit SentinelWounded;
+            }
+        }
+        Retreat => {
+            loc = SpireLanding;
+            emit SentinelRetreat;
+        }
+    }
+}
+
+action ClaimCitadelCrown() {
+    requires at(CrownVault) && !has_crown && has_seal;
+    modifies has_crown;
+    ensures has_crown;
+    has_crown = true;
+    emit CrownClaimed;
+}
+
+invariant SentinelHpConsistent: sentinel_alive <=> (sentinel_hp > 0);
+invariant VaultRequiresSentinelDown: at(CrownVault) => !sentinel_alive;
+no_softlock AlwaysWinnable: AG (!has_crown => EF has_crown);

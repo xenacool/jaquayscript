@@ -1,0 +1,62 @@
+// Linked Multi-Zone Example — Act 2: The Catacombs
+//
+// Universally verified across EVERY valuation of imported `(has_pass, gold)` satisfying
+// `assumes_on_entry: has_pass && gold >= 1`.
+
+zone Act2_Catacombs {
+    imports { has_pass, gold };
+    exports { has_pass, has_seal, gold };
+    assumes_on_entry: has_pass && gold >= 1;
+    exit_when: at(CryptPortal) && has_seal;
+    guarantees_on_exit: has_pass && has_seal;
+    transitions_to: Act3_Citadel;
+}
+
+enum Rune { FlameRune, FrostRune, VoidRune }
+enum Lever { NorthGate, SouthBridge }
+
+region CryptEntry, Ossuary, CryptPortal;
+
+state {
+    loc: region = CryptEntry;
+    has_pass: bool = true;
+    gold: int[0..2] = 1;
+    urn: set<Rune> = {FlameRune, FrostRune, VoidRune};
+    drawn_runes: set<Rune> = {};
+    levers: map<Lever, bool> = { NorthGate: false, SouthBridge: false };
+    has_seal: bool = false;
+}
+
+navmap {
+    edge CryptEntry <-> Ossuary when has_pass;
+    edge Ossuary <-> CryptPortal when levers[NorthGate] || levers[SouthBridge];
+    edge CryptPortal -> CryptEntry when true;
+}
+
+action DrawRune() {
+    requires at(Ossuary) && !is_empty(urn);
+    modifies urn, drawn_runes;
+    sample r from urn {
+        drawn_runes = drawn_runes union {r};
+        emit RuneDrawn;
+    }
+}
+
+action PullCryptLever(l: Lever) {
+    requires at(Ossuary) && !levers[l];
+    modifies levers;
+    levers[l] = true;
+    emit LeverPulled;
+}
+
+action InscribeSeal() {
+    requires at(Ossuary) && !has_seal && ((FlameRune in drawn_runes) || (FrostRune in drawn_runes)) && gold >= 1;
+    modifies has_seal, gold;
+    gold -= 1;
+    has_seal = true;
+    emit SealInscribed;
+}
+
+invariant UrnPartition: is_empty(urn intersect drawn_runes) && (card(urn) + card(drawn_runes) == 3);
+invariant SealPreservesPass: has_seal => has_pass;
+no_softlock CanReachAct2Exit: AG (!(at(CryptPortal) && has_seal) => EF (at(CryptPortal) && has_seal));

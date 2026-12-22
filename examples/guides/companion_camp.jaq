@@ -1,0 +1,94 @@
+// Guide Example: Companion Camp & Party Banter
+// Demonstrates `actor` recruitment, dismissal, disposition shifts, inline
+// `<<interject>>`, and prioritized `<<interject_slot CampfireTalk max 1>>`.
+
+region Camp, Ridge;
+
+state {
+    loc: region = Camp;
+    shared_rations: bool = false;
+    scouting_done: bool = false;
+}
+
+actor Tamsin {
+    home: Camp;
+    status: Alive;
+    disposition: int[-5..5] = 1;
+    companion: true;
+    in_party: true;
+    killable: false;
+}
+
+actor Bram {
+    home: Camp;
+    status: Alive;
+    disposition: int[-5..5] = 0;
+    companion: true;
+    in_party: false;
+    killable: false;
+}
+
+navmap {
+    edge Camp <-> Ridge;
+}
+
+action RecruitBram() {
+    requires at(Camp) && !in_party(Bram) && !scouting_done;
+    modifies Bram;
+    recruit(Bram);
+    emit CompanionJoined("Bram");
+}
+
+action DismissBram() {
+    requires at(Camp) && in_party(Bram) && !scouting_done;
+    modifies Bram;
+    dismiss(Bram);
+    emit CompanionLeft("Bram");
+}
+
+action ShareRations() {
+    requires at(Camp) && !shared_rations && !scouting_done;
+    modifies shared_rations, Tamsin, Bram;
+    shared_rations = true;
+    if present(Tamsin) {
+        Tamsin.disposition +|= 1;
+    }
+    if present(Bram) {
+        Bram.disposition +|= 2;
+    }
+    emit RationsShared;
+}
+
+title: RidgeLookout
+location: Ridge
+requires: !scouting_done
+modifies: scouting_done
+---
+Narrator: Lanterns flicker along the lower road below the ridge. #line:camp_ridge
+<<interject Tamsin when shared_rations>>
+    Tamsin: Glad we ate before climbing up here. #line:camp_tamsin_fed
+<<endinterject>>
+<<interject_slot CampfireTalk max 1>>
+<<set scouting_done = true>>
+<<emit ScoutingComplete>>
+===
+
+interject: Bram
+at: CampfireTalk
+when: Bram.disposition >= 2
+---
+Bram: Count the wagons twice. That caravan's carrying double weight. #line:camp_bram_high
+===
+
+interject: Tamsin
+at: CampfireTalk
+---
+Tamsin: Stay low. The ridge wind carries voices down to the tollgate. #line:camp_tamsin_default
+===
+
+tag FullParty = in_party(Tamsin) && in_party(Bram);
+tag DoneScouting = scouting_done;
+
+invariant PartyAlwaysAlive: forall a in Actor :: in_party(a) => alive(a);
+reachable CanScoutWithFullParty: EF (scouting_done && FullParty);
+no_softlock AlwaysFinishes: AG (!scouting_done => EF scouting_done);

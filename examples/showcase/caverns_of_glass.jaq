@@ -1,0 +1,113 @@
+// Showcase 2: Caverns of Glass — Non-Linear Jennell Jaquays Dungeon
+// Demonstrates:
+//   - Looping non-linear NavMap with 3 alternate paths into the RelicSanctum
+//     (Drain Floodgate, Red-Check Unstable Glass Bridge, or White-Check Crystal Fissure)
+//   - Inline `<<white_check>>` (reopens when `gear_lvl` increases) + one-shot `<<red_check>>`
+//   - `decreases: lantern_oil` well-founded termination proof on an interactive exploration loop
+//   - Zero-state-cost `ambient` frieze lore + parameterized `<<emit ...>>` + `requires ... else` hints
+//   - Full explicit BFS and `--symbolic` ROBBD parity!
+
+region Surface, SunkenHall, GlassGrotto, Floodgate, ChasmBridge, RelicSanctum;
+
+state {
+    location: region = Surface;
+    gear_lvl: int[0..1] = 0;
+    lantern_oil: int[0..2] = 2;
+    flood_drained: bool = false;
+    bridge_crossed: bool = false;
+    fissure_opened: bool = false;
+    has_relic: bool = false;
+}
+
+navmap {
+    // Non-linear looping upper & lower cavern circuits
+    edge Surface <-> SunkenHall;
+    edge Surface <-> GlassGrotto;
+    edge SunkenHall <-> GlassGrotto;
+    edge SunkenHall <-> Floodgate;
+    edge GlassGrotto <-> ChasmBridge;
+    // Three independent Jaquays routes into the RelicSanctum!
+    edge Floodgate <-> RelicSanctum when flood_drained;
+    edge ChasmBridge <-> RelicSanctum when bridge_crossed;
+    edge GlassGrotto <-> RelicSanctum when fissure_opened;
+}
+
+action SalvageClimbingGear() {
+    requires location == SunkenHall && gear_lvl < 1
+        else "You have already salvaged all usable climbing gear here.";
+    modifies gear_lvl;
+    gear_lvl = gear_lvl + 1;
+    emit GearUpgraded("pitons", gear_lvl);
+}
+
+action TurnFloodgateWheel() {
+    requires location == Floodgate && !flood_drained;
+    modifies flood_drained;
+    flood_drained = true;
+    emit PlaySfx("sluice_drain", 1);
+}
+
+action ClaimGlassRelic() {
+    requires location == RelicSanctum && !has_relic
+        else "The pedestal stands empty.";
+    modifies has_relic;
+    has_relic = true;
+    emit GrantRelic("prism_heart", gear_lvl);
+}
+
+title: InspectFissure
+location: GlassGrotto
+requires: !fissure_opened
+modifies: fissure_opened, lantern_oil
+decreases: lantern_oil
+---
+Narrator: "A razor-thin fissure glints toward the Sanctum." #line:fis_open
+-> Squeeze through the crystal fissure <<white_check SqueezeFissure on gear_lvl>>
+    <<pass>>
+        <<set fissure_opened = true>>
+        Narrator: "Your pitons bite cleanly; a shortcut to the Sanctum opens!" #line:fis_pass
+        <<emit UnlockShortcut("crystal_fissure")>>
+    <<fail>>
+        Narrator: "Your boots slip on wet glass. Better gear from the Sunken Hall would help." #line:fis_fail
+    <<endcheck>>
+-> Burn lantern oil to map another handhold <<if lantern_oil > 0>>
+    <<set lantern_oil = lantern_oil - 1>>
+    Narrator: "The warm glow reveals crystal ridges deeper in the wall." #line:fis_oil
+    <<emit BurnOil(lantern_oil)>>
+    <<jump InspectFissure>>
+-> Back away
+    <<stop>>
+===
+
+title: CrossGlassBridge
+location: ChasmBridge
+requires: !bridge_crossed
+modifies: bridge_crossed
+---
+Narrator: "A hairline bridge of volcanic glass arches over the abyss." #line:br_open
+-> Sprint across the bridge <<red_check SprintBridge>>
+    <<pass>>
+        <<set bridge_crossed = true>>
+        Narrator: "You clear the far ledge as panes chime behind you!" #line:br_pass
+        <<emit UnlockShortcut("chasm_bridge")>>
+    <<fail>>
+        Narrator: "The first span shatters under your heel; the bridge is impassable now." #line:br_fail
+        <<emit PlaySfx("glass_shatter", 2)>>
+    <<endcheck>>
+-> Step back
+    <<stop>>
+===
+
+ambient title: SunkenFrieze
+location: SunkenHall
+---
+Narrator: "Carved reliefs show three ways into the Sanctum: sluice, bridge, and fissure." #line:frieze_1
+<<emit LoreRead("sunken_frieze", gear_lvl)>>
+===
+
+invariant OilBounded: lantern_oil >= 0 && lantern_oil <= 2;
+reachable CanClaimRelic: has_relic;
+reachable CanOpenFissure: fissure_opened;
+reachable CanCrossBridge: bridge_crossed;
+no_softlock AlwaysReachableSanctum: AG (EF has_relic);
+deadlock_free NoStuckStates unless has_relic;

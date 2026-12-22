@@ -1,0 +1,154 @@
+// JaquayScript Example 3b — The Sunken Reliquary (DELIBERATE DRAW-ORDER SOFTLOCK BUG)
+//
+// Subtle realistic bug:
+//   1) `PurifyCurse` requires `gold >= 1` (no MoonSigil free-purification fallback), AND
+//   2) Neither `ShrineKeeper` nor `Archivist` offers spare gold, AND `Ration` was removed from
+//      granting gold, so if the player spends their starting 1 gold at the Curator BEFORE drawing
+//      `CursedIdol` from `relic_urn`, they become permanently softlocked!
+// Random playtesting that skips the Curator or avoids drawing CursedIdol misses this; `jaquay check`
+// deterministically catches it with a kernel-replayed counterexample on `AlwaysWinnable`.
+
+enum CombatOutcome { Win, Retreat }
+enum PuzzleOutcome { Solved, Jammed }
+enum Relic { SunSigil, MoonSigil, SkeletonKey, CursedIdol }
+enum Supply { OilFlask, Whetstone }
+enum Lever { Portcullis, SanctumLift }
+
+region Gate, Atrium, Armory, Catacomb, Shrine, Scriptorium, Sanctum;
+
+state {
+    loc: region = Gate;
+    relic_urn: set<Relic> = {SunSigil, MoonSigil, SkeletonKey, CursedIdol};
+    drawn_relics: set<Relic> = {};
+    supply_cache: set<Supply> = {OilFlask, Whetstone};
+    drawn_supplies: set<Supply> = {};
+    cache_exhausted: bool = false;
+    levers: map<Lever, bool> = { Portcullis: false, SanctumLift: false };
+    warden_alive: bool = true;
+    warden_hp: int[0..2] = 2;
+    chimes_tuned: bool = false;
+    curse_cleansed: bool = false;
+    gold: int[0..1] = 1;
+    has_crown: bool = false;
+}
+
+navmap {
+    edge Gate <-> Atrium when true;
+    edge Atrium <-> Armory when true;
+    edge Atrium <-> Shrine when true;
+    edge Atrium <-> Scriptorium when true;
+    edge Armory <-> Catacomb when levers[Portcullis];
+    edge Catacomb -> Atrium when true;
+    edge Catacomb <-> Sanctum when !warden_alive;
+    edge Scriptorium <-> Sanctum when (SkeletonKey in drawn_relics) && chimes_tuned;
+    edge Sanctum <-> Atrium when levers[SanctumLift];
+}
+
+action DrawRelic() {
+    requires at(Atrium) && !has_crown && !is_empty(relic_urn);
+    modifies relic_urn, drawn_relics;
+    ensures card(relic_urn) + card(drawn_relics) == 4;
+    sample r from relic_urn {
+        drawn_relics = drawn_relics union {r};
+        if r == CursedIdol {
+            emit CurseDrawn;
+        } else {
+            emit RelicDrawn;
+        }
+    }
+}
+
+action ScavengeCache() {
+    requires at(Armory) && !has_crown && !cache_exhausted;
+    modifies supply_cache, drawn_supplies, cache_exhausted;
+    ensures card(supply_cache) + card(drawn_supplies) == 2;
+    sample s from supply_cache {
+        drawn_supplies = drawn_supplies union {s};
+        emit SupplyDrawn;
+    } else {
+        cache_exhausted = true;
+        emit CacheEmpty;
+    }
+}
+
+action PullLever(l: Lever) {
+    requires !levers[l];
+    requires (l == Portcullis => at(Armory)) && (l == SanctumLift => at(Sanctum));
+    modifies levers;
+    ensures levers[l];
+    levers[l] = true;
+    emit LeverPulled;
+}
+
+host action FightWarden() -> CombatOutcome {
+    requires at(Catacomb) && warden_alive;
+    modifies warden_hp, warden_alive, loc;
+    match outcome {
+        Win => {
+            if (Whetstone in drawn_supplies) || warden_hp == 1 {
+                warden_hp = 0;
+                warden_alive = false;
+                emit WardenDefeated;
+            } else {
+                warden_hp -= 1;
+                emit WardenDamaged;
+            }
+        }
+        Retreat => {
+            loc = Atrium;
+            emit WardenRetreat;
+        }
+    }
+}
+
+host action TuneChimes() -> PuzzleOutcome {
+    requires at(Scriptorium) && !chimes_tuned && ((SunSigil in drawn_relics) || (OilFlask in drawn_supplies));
+    modifies chimes_tuned;
+    match outcome {
+        Solved => {
+            chimes_tuned = true;
+            emit ChimesTuned;
+        }
+        Jammed => {
+            emit ChimesJammed;
+        }
+    }
+}
+
+// BUG: Always requires gold >= 1 with no fallback gold source once spent!
+action PurifyCurse() {
+    requires at(Shrine) && (CursedIdol in drawn_relics) && !curse_cleansed && gold >= 1;
+    modifies curse_cleansed, gold;
+    ensures curse_cleansed;
+    gold -= 1;
+    curse_cleansed = true;
+    emit CurseCleansed;
+}
+
+action ClaimCrown() {
+    requires at(Sanctum) && !has_crown;
+    requires (SunSigil in drawn_relics) || (MoonSigil in drawn_relics);
+    requires (CursedIdol !in drawn_relics) || curse_cleansed;
+    modifies has_crown;
+    ensures has_crown;
+    has_crown = true;
+    emit CrownClaimed;
+}
+
+title: Curator
+location: Atrium
+requires: true
+modifies: gold
+---
+Curator: Four relics sleep in the urn ({card(relic_urn)} left). #line:cur_01
+-> Consult the reliquary ledger (1 gold) <<if gold >= 1>> <<once>>
+    <<set gold -= 1>>
+    Curator: Spend wisely—gold is scarce down here. #line:cur_02
+-> Leave
+    Curator: The Atrium connects all wings. #line:cur_03
+===
+
+invariant UrnDisjoint: is_empty(relic_urn intersect drawn_relics);
+invariant UrnConservation: card(relic_urn) + card(drawn_relics) == 4;
+invariant CurseBlocksCrown: ((CursedIdol in drawn_relics) && !curse_cleansed) => !has_crown;
+no_softlock AlwaysWinnable: AG (!has_crown => EF has_crown);

@@ -1,0 +1,13 @@
+[package]
+name = "jaquay-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency, no_std Profile-v1 scalar kernel for JaquayScript verified via Lean 4 and Google Anneal."
+
+# Anneal alpha requires zero normal or build dependencies for verified crates.
+# dev-dependencies are ignored by cargo-anneal capture.
+[dependencies]
+
+[dev-dependencies]
+proptest = { workspace = true }

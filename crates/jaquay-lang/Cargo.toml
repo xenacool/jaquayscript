@@ -1,0 +1,10 @@
+[package]
+name = "jaquay-lang"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lexer, parser, and AST for JaquayScript (Yarn Spinner dialogue + TLA+/Quint specs + NavMap)."
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true }

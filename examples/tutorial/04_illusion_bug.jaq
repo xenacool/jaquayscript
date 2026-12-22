@@ -1,0 +1,66 @@
+// Tutorial Chapter 4 (Buggy): An Illusion-of-Choice Collapse
+// The player can side with the Smugglers or the CoastGuard, and either bring
+// the HarborLog or arrive empty-handed. When arriving with the HarborLog,
+// both factions accidentally produce the exact same TownTruce ending!
+
+enum Faction { Undecided, Smugglers, CoastGuard }
+enum Ending { None, SmugglerPort, PatrolPort, TownTruce, QuietHarbor }
+
+region Pier, DockOffice;
+
+state {
+    loc: region = Pier;
+    faction: Faction = Undecided;
+    has_log: bool = false;
+    ending: Ending = None;
+}
+
+navmap {
+    edge Pier <-> DockOffice;
+}
+
+action SideWithSmugglers() {
+    requires at(Pier) && faction == Undecided;
+    modifies faction;
+    faction = Smugglers;
+}
+
+action SideWithCoastGuard() {
+    requires at(Pier) && faction == Undecided;
+    modifies faction;
+    faction = CoastGuard;
+}
+
+action GrabHarborLog() {
+    requires at(Pier) && !has_log && ending == None;
+    modifies has_log;
+    has_log = true;
+}
+
+title: HarborCouncil
+location: DockOffice
+requires: faction != Undecided && ending == None
+modifies: ending
+---
+Captain: The harbor vote is open. #line:tut4b_01
+<<match (faction, has_log) exhaustive_reachable>>
+    <<case (Smugglers, true)>>
+        Captain: That ledger seals a compromise. #line:tut4b_02
+        <<set ending = TownTruce>>
+    <<case (CoastGuard, true)>>
+        // BUG: both factions + HarborLog collapse into the exact same TownTruce ending!
+        Captain: That ledger seals a compromise. #line:tut4b_03
+        <<set ending = TownTruce>>
+    <<case (Smugglers, false)>>
+        Captain: The smugglers run the pier tonight. #line:tut4b_04
+        <<set ending = SmugglerPort>>
+    <<case (CoastGuard, false)>>
+        Captain: Patrol boats lock down the bay. #line:tut4b_05
+        <<set ending = PatrolPort>>
+<<endmatch>>
+===
+
+meaningful_choice FactionMatters:
+    faction == Smugglers vs faction == CoastGuard
+    at ending != None
+    strictly_differ_on (ending);

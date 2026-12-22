@@ -1,0 +1,11 @@
+/target
+/proofs/metatheory/.lake
+/proofs/**/artifacts
+/proofs/**/*.receipt.json
+**/*.rs.bk
+.DS_Store
+._*
+.env*
+*.key
+*.pem
+*do-not-read*

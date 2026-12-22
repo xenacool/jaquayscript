@@ -1,0 +1,14 @@
+[package]
+name = "jaquay-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared runtime core for JaquayScript: deterministic SaveState, exhaustive exploration, and Gate-Abstraction NavMap verification."
+
+[dependencies]
+jaquay-ir = { workspace = true }
+jaquay-kernel = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+jaquay-lang = { workspace = true }

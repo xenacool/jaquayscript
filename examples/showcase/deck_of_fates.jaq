@@ -1,0 +1,105 @@
+// Showcase 3: Deck of Fates — Exact Sampling Without Replacement & Exhaustive Pair Matrix
+// Demonstrates:
+//   - `sample ... from deck` removing drawn FateCards without replacement (`set<FateCard>`)
+//   - Exact combinatorial conservation (`card(deck) + draws == 5`) and non-duplication invariant
+//   - 2-variable `<<match (first_card, second_card) exhaustive_reachable>>` covering all 20
+//     reachable ordered distinct pairs (5 * 4 = 20) while proving all 5 diagonal `(c, c)` pairs
+//     unreachable
+//   - Analytical hypergeometric benchmark for exact branch-mass statistics (each ordered pair = 1/20)
+
+region ReadingTable;
+
+enum FateCard { None, Sun, Tower, Loom, Anchor, Mirror }
+enum Omen { Unread, Triumph, Ruin, Destiny, Trial }
+
+state {
+    location: region = ReadingTable;
+    deck: set<FateCard> = {Sun, Tower, Loom, Anchor, Mirror};
+    draws: int[0..2] = 0;
+    first_card: FateCard = None;
+    second_card: FateCard = None;
+    reading_done: bool = false;
+    omen: Omen = Unread;
+}
+
+action DrawFate() {
+    requires location == ReadingTable && draws < 2 && !reading_done;
+    modifies deck, draws, first_card, second_card;
+    sample card from deck {
+        if draws == 0 {
+            first_card = card;
+        } else {
+            second_card = card;
+        }
+        draws = draws + 1;
+        emit CardDrawn(card, draws);
+    }
+}
+
+title: InterpretSpread
+location: ReadingTable
+requires: draws == 2 && !reading_done
+modifies: reading_done, omen
+---
+Seer: "Two cards lie face up. No fate may ever appear twice in a single spread." #line:seer_open
+<<match (first_card, second_card) exhaustive_reachable>>
+    <<case (Sun, Tower)>>
+        <<set omen = Trial>>
+    <<case (Sun, Loom)>>
+        <<set omen = Triumph>>
+    <<case (Sun, Anchor)>>
+        <<set omen = Triumph>>
+    <<case (Sun, Mirror)>>
+        <<set omen = Destiny>>
+    <<case (Tower, Sun)>>
+        <<set omen = Trial>>
+    <<case (Tower, Loom)>>
+        <<set omen = Ruin>>
+    <<case (Tower, Anchor)>>
+        <<set omen = Trial>>
+    <<case (Tower, Mirror)>>
+        <<set omen = Ruin>>
+    <<case (Loom, Sun)>>
+        <<set omen = Triumph>>
+    <<case (Loom, Tower)>>
+        <<set omen = Ruin>>
+    <<case (Loom, Anchor)>>
+        <<set omen = Destiny>>
+    <<case (Loom, Mirror)>>
+        <<set omen = Destiny>>
+    <<case (Anchor, Sun)>>
+        <<set omen = Triumph>>
+    <<case (Anchor, Tower)>>
+        <<set omen = Trial>>
+    <<case (Anchor, Loom)>>
+        <<set omen = Destiny>>
+    <<case (Anchor, Mirror)>>
+        <<set omen = Trial>>
+    <<case (Mirror, Sun)>>
+        <<set omen = Destiny>>
+    <<case (Mirror, Tower)>>
+        <<set omen = Ruin>>
+    <<case (Mirror, Loom)>>
+        <<set omen = Destiny>>
+    <<case (Mirror, Anchor)>>
+        <<set omen = Trial>>
+<<endmatch>>
+<<set reading_done = true>>
+<<emit SpreadRead(omen, first_card, second_card)>>
+===
+
+invariant ExactDeckConservation: card(deck) + draws == 5;
+invariant NeverDuplicateDraw: draws == 2 => first_card != second_card;
+invariant DrawnCardsRemoved:
+    (draws >= 1 => !(first_card in deck)) && (draws == 2 => !(second_card in deck));
+no_softlock AlwaysCompletesReading: AG (EF reading_done);
+
+reaction_coverage AllTwentyOrderedPairs:
+    at reading_done
+    over (first_card, second_card)
+    min_distinct 20;
+
+reaction_coverage AllFourOmens:
+    at reading_done
+    over (omen)
+    min_distinct 4;

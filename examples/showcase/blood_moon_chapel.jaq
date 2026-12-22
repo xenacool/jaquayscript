@@ -1,0 +1,110 @@
+// Showcase: World-Phase Threshold Cascades & Intentional-Missable Contracts (Issue #26)
+//
+// Models an eclipse-phase progression with:
+//   - Ordered monotonic `phase world_phase { Dusk, Night, BloodMoon };`
+//   - Integer threshold cascade `phase insight thresholds (15, 40);`
+//   - Spatial NavMap mutations at every phase boundary (OldBridge collapses at BloodMoon;
+//     AstralTower opens at BloodMoon; NightGate opens at Night)
+//   - Explicit `missable_after(world_phase >= BloodMoon)` contracts separating intentional
+//     Blood Moon lockouts from accidental mid-game softlocks.
+
+region Plaza, Chapel, OldBridge, AstralTower;
+
+state {
+    loc: region = Plaza;
+    insight: int[0..50] = 0;
+    blessed: bool = false;
+    moon_slain: bool = false;
+    ended: bool = false;
+}
+
+phase world_phase { Dusk, Night, BloodMoon };
+phase insight thresholds (15, 40);
+
+actor ChapelKeeper {
+    home: Chapel;
+    status: Alive;
+    stationary: true;
+}
+
+navmap {
+    edge Plaza <-> Chapel when true;
+    edge Plaza <-> OldBridge when world_phase < BloodMoon;
+    edge Chapel <-> OldBridge when world_phase >= Night && world_phase < BloodMoon;
+    edge Plaza <-> AstralTower when world_phase >= BloodMoon;
+}
+
+action GainMinorInsight() {
+    requires !ended && insight < 20;
+    modifies insight;
+    insight +|= 15;
+    emit InsightGained(insight);
+}
+
+action GainEldritchInsight() {
+    requires !ended && world_phase >= Night && insight >= 15 && insight < 45;
+    modifies insight;
+    insight +|= 25;
+    emit InsightGained(insight);
+}
+
+action RingBellForNight() {
+    requires at(Plaza) && world_phase == Dusk && !ended;
+    modifies world_phase;
+    world_phase = Night;
+    emit PhaseShift("Night");
+}
+
+action ShatterPaleSeal() {
+    requires at(OldBridge) && world_phase == Night && !ended;
+    modifies world_phase, ChapelKeeper;
+    world_phase = BloodMoon;
+    ChapelKeeper.status = Captured;
+    emit PhaseShift("BloodMoon");
+}
+
+action ReturnFromCollapsedBridge() {
+    requires at(OldBridge) && world_phase >= BloodMoon && !ended;
+    modifies loc;
+    loc = Plaza;
+}
+
+action ConfrontMoonPresence() {
+    requires at(AstralTower) && world_phase >= BloodMoon && !ended;
+    modifies moon_slain, ended;
+    moon_slain = true;
+    ended = true;
+    emit MoonSlain;
+}
+
+title: TalkChapelKeeper
+location: Chapel
+requires: present(ChapelKeeper) && world_phase < BloodMoon && !blessed && !ended
+modifies: blessed
+---
+ChapelKeeper: Take this ward before the red moon rises. #line:chapel_ward
+<<set blessed = true>>
+===
+
+ambient title: InsightWhispers
+location: Plaza
+requires: insight >= 15
+---
+<<if insight >= 40>>
+    Voices: The unseen cathedral towers above the square! #line:insight_40
+<<else>>
+    Voices: Faint chimes echo across the cobblestones. #line:insight_15
+<<endif>>
+===
+
+ambient title: HighInsightSight
+location: AstralTower
+requires: insight >= 40
+---
+Voices: The pale cosmos opens its eye. #line:astral_40
+===
+
+invariant PhaseMonotonic: world_phase >= Dusk;
+no_softlock MainCompletable: AG (!ended => EF moon_slain);
+missable_after(world_phase >= BloodMoon) strict TalkChapelKeeper unless (ended);
+missable_after(world_phase >= BloodMoon) ChapelBlessing: blessed unless (ended);

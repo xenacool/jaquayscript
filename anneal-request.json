@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "crates/jaquay-kernel/src",
+    "crate_root": "v1.rs",
+    "crate_name": "jaquay_kernel_v1",
+    "source_files": ["v1.rs"]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [
+      "frame_preserved",
+      "apply_masked_update",
+      "bitset_union",
+      "bitset_intersect",
+      "bitset_diff",
+      "bitset_subset",
+      "detour_depth",
+      "detour_can_push",
+      "nav_frontier_step"
+    ]
+  },
+  "proof": {
+    "source_root": "proofs/jaquay-kernel",
+    "sources": [
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+    ]
+  }
+}

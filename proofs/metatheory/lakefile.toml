@@ -1,0 +1,10 @@
+name = "jaquay_metatheory"
+version = "0.1.0"
+defaultTargets = ["JaquayMetatheory", "jaquay-lean-oracle"]
+
+[[lean_lib]]
+name = "JaquayMetatheory"
+
+[[lean_exe]]
+name = "jaquay-lean-oracle"
+root = "Main"

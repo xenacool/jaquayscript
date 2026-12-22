@@ -1,0 +1,62 @@
+// Buggy LCR Ring Leader Election — Off-by-One Election Condition (`>=` instead of `==`).
+// A node mistakenly declares itself leader whenever `inbox[n] >= node_id(n)` instead of
+// strictly `inbox[n] == node_id(n)`, allowing multiple leaders to be elected.
+// Must FAIL `invariant UniqueLeader` with a concrete counterexample.
+
+region RingNet;
+
+enum Node { N0, N1, N2, N3 }
+
+pure def node_id(n: Node) -> int =
+    match n {
+        N0 => 2,
+        N1 => 4,
+        N2 => 1,
+        N3 => 3,
+    };
+
+pure def next_node(n: Node) -> Node =
+    match n {
+        N0 => N1,
+        N1 => N2,
+        N2 => N3,
+        N3 => N0,
+    };
+
+state {
+    location: region = RingNet;
+    sent: map<Node, bool> = { N0: false, N1: false, N2: false, N3: false };
+    inbox: map<Node, int[0..4]> = { N0: 0, N1: 0, N2: 0, N3: 0 };
+    is_leader: map<Node, bool> = { N0: false, N1: false, N2: false, N3: false };
+}
+
+action SendOwn(n: Node) {
+    requires !sent[n] && inbox[next_node(n)] == 0;
+    modifies sent, inbox;
+    sent[n] = true;
+    inbox[next_node(n)] = node_id(n);
+}
+
+action Forward(n: Node) {
+    requires inbox[n] > node_id(n) && inbox[next_node(n)] == 0;
+    modifies inbox;
+    inbox[next_node(n)] = inbox[n];
+    inbox[n] = 0;
+}
+
+action DropSmaller(n: Node) {
+    requires inbox[n] > 0 && inbox[n] < node_id(n);
+    modifies inbox;
+    inbox[n] = 0;
+}
+
+// BUG: elects self on `>=` instead of `==`!
+action ElectBuggy(n: Node) {
+    requires inbox[n] >= node_id(n);
+    modifies inbox, is_leader;
+    inbox[n] = 0;
+    is_leader[n] = true;
+}
+
+// MUST FAIL: two different nodes can both satisfy `inbox[n] >= node_id(n)`.
+invariant UniqueLeader: (count n in Node :: is_leader[n]) <= 1;

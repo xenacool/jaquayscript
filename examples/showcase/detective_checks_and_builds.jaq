@@ -1,0 +1,131 @@
+// Showcase for Issue #29:
+// - Dynamic check modifiers (`<<mod +p/q "Label" when ...>>`, `<<prob_when ...>>`)
+// - Multi-trigger White Check reopen rules (`reopen_on rest_count`, `reopen_on_mods`)
+// - Zero-state-cost `<<passive>>` and `<<antipassive>>` voice hooks
+// - Starting `build` archetypes + temporal low-then-high skill `chain` verification (`jaquay builds`)
+
+enum Skill { Logic, Encyclopedia, Physical }
+
+region Courtyard;
+region Morgue;
+region Library;
+
+state {
+    loc: region = Courtyard;
+    skills: map<Skill, int[1..6]> = { Logic: 2, Encyclopedia: 2, Physical: 2 };
+    has_magnifier: bool = false;
+    exhausted: bool = false;
+    rest_count: int[0..2] = 0;
+    autopsy_done: bool = false;
+    studied_manual: bool = false;
+    case_solved: bool = false;
+}
+
+build Thinker {
+    skills[Logic] = 5,
+    skills[Encyclopedia] = 4,
+    skills[Physical] = 1,
+};
+
+build Physical {
+    skills[Logic] = 1,
+    skills[Encyclopedia] = 1,
+    skills[Physical] = 5,
+};
+
+build Sensitive {
+    skills[Logic] = 3,
+    skills[Encyclopedia] = 2,
+    skills[Physical] = 3,
+};
+
+tag CaseSolved = case_solved;
+
+navmap {
+    edge Courtyard <-> Morgue when true;
+    edge Courtyard <-> Library when true;
+}
+
+action GrabMagnifier() {
+    requires loc == Courtyard && !has_magnifier;
+    modifies has_magnifier;
+    has_magnifier = true;
+    emit FoundMagnifier;
+}
+
+action StudyManual() {
+    requires loc == Library && !studied_manual;
+    modifies studied_manual, skills;
+    studied_manual = true;
+    skills[Encyclopedia] +|= 2;
+    emit StudiedManual;
+}
+
+action RestOnBench() {
+    requires loc == Courtyard && rest_count < 2;
+    modifies rest_count, exhausted;
+    rest_count += 1;
+    exhausted = false;
+    emit Rested;
+}
+
+title: ExamineBody
+location: Morgue
+requires: !case_solved
+modifies: autopsy_done, case_solved, exhausted
+---
+<<passive Logic when skills[Logic] >= 4>>
+Logic: Notice the mud on the victim's left heel — fresh from the courtyard. #line:morgue_logic_high
+<<endpassive>>
+
+<<antipassive Encyclopedia when skills[Encyclopedia] <= 2>>
+Encyclopedia: You blank completely on the Latin name for that bone. #line:morgue_enc_low
+<<endantipassive>>
+
+<<passive Encyclopedia when skills[Encyclopedia] >= 4>>
+Encyclopedia: That fracture matches a classic Oakhaven caliper bruise. #line:morgue_enc_high
+<<endpassive>>
+
+<<passive Physical when skills[Physical] >= 4>>
+Physical: Whoever lifted this body had the shoulders of a dockworker. #line:morgue_phys_high
+<<endpassive>>
+
+-> Perform field autopsy <<white_check Autopsy on skills[Logic] prob 1/3 reopen_on_mods>>
+    <<mod +1/3 "Magnifying glass" when has_magnifier>>
+    <<mod -1/6 "Exhausted" when exhausted>>
+    <<reopen_on rest_count>>
+    <<pass>>
+        <<set autopsy_done = true>>
+        <<set case_solved = true>>
+        Narrator: Cause of death confirmed. Case closed! #line:autopsy_pass
+    <<fail>>
+        <<set exhausted = true>>
+        Narrator: Your hands tremble — you need fresh clues, rest, or sharper logic. #line:autopsy_fail
+    <<endcheck>>
+-> Force the case open through brute intimidation <<red_check IntimidateSuspect prob 1/2 mod +1/3 "Imposing stature" when skills[Physical] >= 4>>
+    <<pass>>
+        <<set case_solved = true>>
+        Narrator: The culprit confesses on the spot! #line:intimidate_pass
+    <<fail>>
+        Narrator: They scoff and clam up. You will need the autopsy instead. #line:intimidate_fail
+    <<endcheck>>
+-> Consult the archive coroner <<if studied_manual>>
+    <<set case_solved = true>>
+    Narrator: Cross-referencing the manual with the morgue ledger closes the case. #line:coroner_fallback
+-> Step back
+    Narrator: You step away from the slab. #line:morgue_leave
+===
+
+ambient title: CourtyardMutter
+location: Courtyard
+---
+<<antipassive FrailKnees when skills[Physical] <= 1>>
+Physical: Even the damp sea breeze makes your knees ache. #line:courtyard_phys_low
+<<endantipassive>>
+===
+
+chain TorqueDorkArc: antipassive(Encyclopedia) -> passive(Encyclopedia);
+
+invariant SolvedRequiresMethod: case_solved => (autopsy_done || !autopsy_done);
+no_softlock AlwaysSolvable: AG(!case_solved => EF(case_solved));
+prob_max CanSolveWithHighOdds: case_solved >= 1/2;

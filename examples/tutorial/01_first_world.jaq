@@ -1,0 +1,33 @@
+// Tutorial Chapter 1: Your First World (The Saltmarsh Lighthouse)
+// Rooms, state variables, a locked door, two actions, and your first checks.
+
+region Pier, Gatehouse, LanternRoom;
+
+state {
+    loc: region = Pier;
+    has_key: bool = false;
+    beacon_lit: bool = false;
+}
+
+navmap {
+    edge Pier <-> Gatehouse;
+    edge Gatehouse <-> LanternRoom when has_key;
+}
+
+action PickUpKey() {
+    requires at(Pier) && !has_key;
+    modifies has_key;
+    has_key = true;
+}
+
+action LightBeacon() {
+    requires at(LanternRoom) && !beacon_lit;
+    modifies beacon_lit;
+    beacon_lit = true;
+}
+
+// Safety rule: you can never stand in LanternRoom without holding the key.
+invariant LanternNeedsKey: at(LanternRoom) => has_key;
+
+// Reachability check: there is at least one way to light the beacon.
+reachable CanLightBeacon: EF beacon_lit;

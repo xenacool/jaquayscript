@@ -1,0 +1,51 @@
+// Guide Example: Harbor Shop Economy (Intentional Softlock Bug)
+// Same harbor shop without `HaulNets()` or pawn buyback: buying the optional
+// BrassCharm spends the gold needed for HarborPass + LanternOil and traps the player.
+
+enum Item { BrassCharm, HarborPass, LanternOil }
+
+region Market, Docks, Lighthouse;
+
+state {
+    loc: region = Market;
+    gold: int[0..12] = 6;
+    inv: set<Item> = {};
+    beacon_lit: bool = false;
+}
+
+navmap {
+    edge Market <-> Docks;
+    edge Docks <-> Lighthouse when (HarborPass in inv) && (LanternOil in inv);
+}
+
+title: HarborMerchant
+location: Market
+requires: !beacon_lit
+modifies: gold, inv
+---
+Merchant: Fresh lantern oil, dock passes, and lucky charms. #line:econb_open
+-> Buy Harbor Pass (4 gold) <<if gold >= 4 && !(HarborPass in inv)>>
+    <<set gold -= 4>>
+    <<set inv = inv union { HarborPass }>>
+    Merchant: Show that seal to the dock watch. #line:econb_pass
+-> Buy Lantern Oil (2 gold) <<if gold >= 2 && !(LanternOil in inv)>>
+    <<set gold -= 2>>
+    <<set inv = inv union { LanternOil }>>
+    Merchant: Burns clean even in a squall. #line:econb_oil
+-> Buy Brass Charm (4 gold) <<if gold >= 4 && !(BrassCharm in inv)>>
+    <<set gold -= 4>>
+    <<set inv = inv union { BrassCharm }>>
+    Merchant: Sailors swear it keeps the fog off. #line:econb_charm
+-> Leave
+    Merchant: Mind the wet cobbles. #line:econb_leave
+===
+
+action LightLighthouse() {
+    requires at(Lighthouse) && !beacon_lit;
+    modifies beacon_lit;
+    beacon_lit = true;
+    emit BeaconLit;
+}
+
+reachable CanLightLighthouse: EF beacon_lit;
+no_softlock EconomyAlwaysSolvable: AG (!beacon_lit => EF beacon_lit);

@@ -1,0 +1,90 @@
+// Showcase for Issue #32:
+// - Cyclic time-of-day clock (`clock Shift { days: 1..3; slots_per_day: 6; fatigue_limit: 8; }`)
+// - Midnight wrap-around window (`in_window(Shift.slot, 5..2)`) vs daylight window (`2..5`)
+// - Built-in `rest_safe` anti-starvation CTL verification & `deadline_feasible` slack audit
+
+region Plaza, GuardTower, SphinxCourt, ElectionHall;
+
+state {
+    loc: region = Plaza;
+    has_dossier: bool = false;
+    riddle_solved: bool = false;
+    election_won: bool = false;
+}
+
+clock Shift {
+    days: 1..3;
+    slots_per_day: 6;
+    init_day: 1;
+    init_slot: 2;
+    fatigue_limit: 8;
+};
+
+tag ElectionWon = election_won;
+
+navmap {
+    edge Plaza <-> GuardTower when true;
+    edge Plaza <-> SphinxCourt when true;
+    edge Plaza <-> ElectionHall when true;
+}
+
+// Wait 1 slot (available whenever player is below high fatigue).
+action WaitSlot() {
+    requires !election_won && !deadline_passed(Shift) && Shift.fatigue < 6;
+    modifies Shift;
+    tick(Shift, 1);
+    emit TimeAdvanced(Shift.day, Shift.slot);
+}
+
+// Guard Tower bed: open across the cyclic midnight window 20:00–08:00 (`slots 5, 0, 1`),
+// or as an emergency daytime cot whenever fatigued (`Shift.fatigue >= 4`).
+action SleepInGuardTower() {
+    requires at(GuardTower)
+        && !election_won
+        && !deadline_passed(Shift)
+        && !exhausted(Shift)
+        && (in_window(Shift.slot, 5..2) || Shift.fatigue >= 4);
+    modifies Shift;
+    rest(Shift, 1);
+    emit Rested(Shift.day, Shift.slot);
+}
+
+// Daylight investigation in Plaza (`08:00–20:00`, slots `2, 3, 4`).
+action GatherDossier() {
+    requires at(Plaza)
+        && !election_won
+        && !deadline_passed(Shift)
+        && !has_dossier
+        && in_window(Shift.slot, 2..5)
+        && Shift.fatigue <= 2;
+    modifies has_dossier, Shift;
+    has_dossier = true;
+    tick(Shift, 2);
+    emit DossierFound;
+}
+
+title: SphinxRiddle
+location: SphinxCourt
+requires: !election_won && !deadline_passed(Shift) && !riddle_solved && has_dossier && in_window(Shift.slot, 2..5) && Shift.fatigue <= 2
+modifies: riddle_solved, Shift
+---
+Sphinx: Only the rested may answer after sunrise. #line:sphinx_prompt
+-> Answer the riddle
+    <<set riddle_solved = true>>
+    <<tick Shift, 1>>
+    Sphinx: The seal is yours. #line:sphinx_pass
+===
+
+title: CastBallot
+location: ElectionHall
+requires: !election_won && !deadline_passed(Shift) && riddle_solved && in_window(Shift.slot, 2..5)
+modifies: election_won
+---
+Clerk: Your dossier and Sphinx seal are in order! #line:ballot_accept
+<<set election_won = true>>
+===
+
+invariant WindowPartition: in_window(Shift.slot, 2..5) != in_window(Shift.slot, 5..2);
+invariant NeverFatallyExhausted: !exhausted(Shift);
+rest_safe AlwaysCanSleep: clock Shift unless (election_won);
+deadline_feasible WinBeforeElectionEnd: target (election_won) before Shift;

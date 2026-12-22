@@ -1,0 +1,82 @@
+// NavMap-integrated Water Jugs Vault Puzzle.
+// Combines the 3-gal / 5-gal jug state machine with physical game regions:
+//   - Fountain: fill jugs
+//   - Drain: empty jugs
+//   - ScaleDoor: place the 5-gal jug on the 4-gallon counterweight plate
+// Pouring between jugs can be done in any room.
+
+region Fountain, Drain, ScaleDoor;
+
+state {
+    location: region = Fountain;
+    small: int[0..3] = 0;
+    big: int[0..5] = 0;
+    vault_open: bool = false;
+}
+
+navmap {
+    edge Fountain <-> Drain;
+    edge Drain <-> ScaleDoor;
+    edge Fountain <-> ScaleDoor;
+}
+
+action FillSmall() {
+    requires location == Fountain && !vault_open && small < 3;
+    modifies small;
+    small = 3;
+}
+
+action FillBig() {
+    requires location == Fountain && !vault_open && big < 5;
+    modifies big;
+    big = 5;
+}
+
+action EmptySmall() {
+    requires location == Drain && !vault_open && small > 0;
+    modifies small;
+    small = 0;
+}
+
+action EmptyBig() {
+    requires location == Drain && !vault_open && big > 0;
+    modifies big;
+    big = 0;
+}
+
+action PourSmallToBig() {
+    requires !vault_open && small > 0 && big < 5;
+    modifies small, big;
+    if small + big <= 5 {
+        big = big + small;
+        small = 0;
+    } else {
+        small = small - (5 - big);
+        big = 5;
+    }
+}
+
+action PourBigToSmall() {
+    requires !vault_open && big > 0 && small < 3;
+    modifies small, big;
+    if big + small <= 3 {
+        small = small + big;
+        big = 0;
+    } else {
+        big = big - (3 - small);
+        small = 3;
+    }
+}
+
+action PlaceJugOnScale() {
+    requires location == ScaleDoor && !vault_open && big == 4;
+    modifies vault_open;
+    vault_open = true;
+}
+
+invariant Bounds: small >= 0 && small <= 3 && big >= 0 && big <= 5;
+invariant VaultRequiresExactMeasure: vault_open => big == 4;
+transition_invariant VaultMonotonic: vault_open => vault_open';
+deadlock_free PlayableUntilSolved unless vault_open;
+reachable VaultOpened: vault_open;
+no_softlock CanAlwaysOpenVault: AG (EF vault_open);

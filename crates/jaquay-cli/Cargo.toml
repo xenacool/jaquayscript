@@ -1,0 +1,19 @@
+[package]
+name = "jaquay-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI for JaquayScript: formal verification, interactive simulation, and Dafny-style Rust codegen."
+
+[[bin]]
+name = "jaquay"
+path = "src/main.rs"
+
+[dependencies]
+jaquay-checker = { workspace = true }
+jaquay-codegen = { workspace = true }
+jaquay-ir = { workspace = true }
+jaquay-kernel = { workspace = true }
+jaquay-lang = { workspace = true }
+jaquay-runtime = { workspace = true }
+serde_json = { workspace = true }

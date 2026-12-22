@@ -1,0 +1,65 @@
+// Tutorial Chapter 4 (Fixed): Choices That Actually Change the Finale
+// Every reachable (faction, has_log) pair produces a distinct, faction-specific ending.
+
+enum Faction { Undecided, Smugglers, CoastGuard }
+enum Ending { None, SmugglerMonopoly, SmugglerPort, PatrolCrackdown, PatrolPort }
+
+region Pier, DockOffice;
+
+state {
+    loc: region = Pier;
+    faction: Faction = Undecided;
+    has_log: bool = false;
+    ending: Ending = None;
+}
+
+navmap {
+    edge Pier <-> DockOffice;
+}
+
+action SideWithSmugglers() {
+    requires at(Pier) && faction == Undecided;
+    modifies faction;
+    faction = Smugglers;
+}
+
+action SideWithCoastGuard() {
+    requires at(Pier) && faction == Undecided;
+    modifies faction;
+    faction = CoastGuard;
+}
+
+action GrabHarborLog() {
+    requires at(Pier) && !has_log && ending == None;
+    modifies has_log;
+    has_log = true;
+}
+
+title: HarborCouncil
+location: DockOffice
+requires: faction != Undecided && ending == None
+modifies: ending
+---
+Captain: The harbor vote is open. #line:tut4_01
+<<match (faction, has_log) exhaustive_reachable>>
+    <<case (Smugglers, true)>>
+        Captain: With that ledger exposed, the smugglers take every dock. #line:tut4_02
+        <<set ending = SmugglerMonopoly>>
+    <<case (CoastGuard, true)>>
+        Captain: With that ledger in hand, the patrol impounds every sloop. #line:tut4_03
+        <<set ending = PatrolCrackdown>>
+    <<case (Smugglers, false)>>
+        Captain: The smugglers run the night tide. #line:tut4_04
+        <<set ending = SmugglerPort>>
+    <<case (CoastGuard, false)>>
+        Captain: Patrol boats hold the channel. #line:tut4_05
+        <<set ending = PatrolPort>>
+<<endmatch>>
+===
+
+meaningful_choice FactionMatters:
+    faction == Smugglers vs faction == CoastGuard
+    at ending != None
+    strictly_differ_on (ending);
+
+no_softlock AlwaysFinishes: AG (ending == None => EF ending != None);

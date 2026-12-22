@@ -1,0 +1,84 @@
+// JaquayScript Bug Demo — Narrative Softlock Caught by CTL Anti-Softlock (`AG (!has_relic => EF has_relic)`)
+// A writer added a cosmetic merchant option in ShrineSage that spends 5 gold without
+// checking that the player still has enough gold to claim the Vault relic (and removed
+// the puzzle's bonus gold), creating a subtle cross-room narrative softlock!
+
+enum CombatOutcome { Win, Retreat }
+enum PuzzleOutcome { Solved, Failed }
+enum Item { Key, Torch }
+
+region Entry, Courtyard, Shrine, Vault;
+
+state {
+    loc: region = Entry;
+    lever_pulled: bool = false;
+    guard_alive: bool = true;
+    has_relic: bool = false;
+    bought_hat: bool = false;
+    gold: int[0..100] = 5;
+    inv: set<Item> = {Torch};
+}
+
+navmap {
+    edge Entry <-> Courtyard when true;
+    edge Entry <-> Shrine when true;
+    edge Shrine -> Courtyard when true;
+    edge Courtyard <-> Vault when lever_pulled && !guard_alive && (Key in inv);
+    edge Vault -> Entry when true;
+}
+
+action PullLever() {
+    requires at(Courtyard) && !lever_pulled;
+    modifies lever_pulled;
+    lever_pulled = true;
+}
+
+host action FightGuard() -> CombatOutcome {
+    requires at(Courtyard) && guard_alive;
+    modifies guard_alive, loc;
+    match outcome {
+        Win => { guard_alive = false; }
+        Retreat => { loc = Entry; }
+    }
+}
+
+host action SolveRunePuzzle() -> PuzzleOutcome {
+    requires at(Shrine) && (Key !in inv);
+    modifies inv;
+    match outcome {
+        Solved => { inv = inv union {Key}; }
+        Failed => { }
+    }
+}
+
+title: ShrineSage
+location: Shrine
+requires: true
+modifies: gold, bought_hat
+---
+Sage: Want a fancy dungeon hat for 5 gold? You have {gold} gold. #line:bug_01
+-> Buy the fancy hat <<if gold >= 5 && !bought_hat>> <<once>>
+    <<set gold -= 5>>
+    <<set bought_hat = true>>
+    Sage: Looking sharp! #line:bug_02
+-> No thanks
+    Sage: Suit yourself. #line:bug_03
+===
+
+title: VaultKeeper
+location: Vault
+requires: !has_relic
+modifies: has_relic, gold
+---
+Keeper: Pay 5 gold to claim the relic! #line:vk_01
+-> Claim the relic <<if gold >= 5>> <<once>>
+    <<set gold -= 5>>
+    <<set has_relic = true>>
+    <<emit GrantRelic>>
+-> Leave
+    Keeper: Come back with 5 gold. #line:vk_02
+===
+
+invariant VaultGuarded: at(Vault) => (lever_pulled && !guard_alive && (Key in inv));
+reachable CanClaimRelic: EF has_relic;
+no_softlock AlwaysWinnable: AG (!has_relic => EF has_relic);

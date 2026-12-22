@@ -1,0 +1,41 @@
+enum Slot { A, B }
+enum Item { Blade, Key }
+record Stats { hp: int[0..4] }
+region Plaza, Vault;
+
+state {
+    loc: region = Plaza;
+    betrayed_guild: bool = false;
+    inv: set<Item> = {};
+    scores: map<Slot, int[-2..3]> = { A: -1, B: 2 };
+    trail: list<Slot, 2> = [A];
+    hero: Stats = { hp: 3 };
+}
+
+tag BetrayedGuildArmed = betrayed_guild && (Blade in inv) && scores[A] < 0 && len(trail) >= 1 && hero.hp > 0;
+tag CanReachVault = can_reach(Vault) && (Key in inv);
+tag TalkingNow = in_dialogue;
+tag MetSage = visited(Sage);
+
+navmap {
+    edge Plaza <-> Vault when Key in inv;
+}
+
+action ArmAndBetray() {
+    requires at(Plaza) && !betrayed_guild;
+    modifies betrayed_guild, inv, scores, trail;
+    betrayed_guild = true;
+    inv = inv union {Blade, Key};
+    scores[B] = 1;
+    if len(trail) < 2 {
+        trail = append(trail, B);
+    }
+}
+
+title: Sage
+location: Plaza
+---
+Sage: Keep your blade sheathed.
+-> Nod
+    Sage: Wise choice.
+===

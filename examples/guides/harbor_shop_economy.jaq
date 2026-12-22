@@ -1,0 +1,70 @@
+// Guide Example: Harbor Shop Economy (Verified)
+// Demonstrates bounded resources, `set<Item>` inventory, buy/pawn loops,
+// bounded dock work (no infinite gold faucet), and `jaquay economy --strict` PASS.
+
+enum Item { BrassCharm, HarborPass, LanternOil }
+
+region Market, Docks, Lighthouse;
+
+state {
+    loc: region = Market;
+    gold: int[0..12] = 6;
+    hauls_done: int[0..2] = 0;
+    inv: set<Item> = {};
+    beacon_lit: bool = false;
+}
+
+navmap {
+    edge Market <-> Docks;
+    edge Docks <-> Lighthouse when (HarborPass in inv) && (LanternOil in inv);
+}
+
+// Up to 2 paid dock shifts: enough to recover if you bought the optional charm,
+// while preventing an infinite-gold arbitrage loop.
+action HaulNets() {
+    requires at(Docks) && hauls_done < 2 && gold <= 8 && !beacon_lit;
+    modifies gold, hauls_done;
+    gold += 4;
+    hauls_done += 1;
+    emit EarnedGold(gold);
+}
+
+title: HarborMerchant
+location: Market
+requires: !beacon_lit
+modifies: gold, inv
+---
+Merchant: Fresh lantern oil, dock passes, and lucky charms. #line:econ_open
+-> Buy Harbor Pass (4 gold) <<if gold >= 4 && !(HarborPass in inv)>>
+    <<set gold -= 4>>
+    <<set inv = inv union { HarborPass }>>
+    Merchant: Show that seal to the dock watch. #line:econ_pass
+-> Buy Lantern Oil (2 gold) <<if gold >= 2 && !(LanternOil in inv)>>
+    <<set gold -= 2>>
+    <<set inv = inv union { LanternOil }>>
+    Merchant: Burns clean even in a squall. #line:econ_oil
+-> Buy Brass Charm (4 gold) <<if gold >= 4 && !(BrassCharm in inv)>> <<once>>
+    <<set gold -= 4>>
+    <<set inv = inv union { BrassCharm }>>
+    Merchant: Sailors swear it keeps the fog off. #line:econ_charm
+-> Pawn Brass Charm (2 gold) <<if BrassCharm in inv && gold <= 10>>
+    <<set inv = inv diff { BrassCharm }>>
+    <<set gold += 2>>
+    Merchant: Always happy to buy back brass. #line:econ_pawn
+-> Leave
+    Merchant: Mind the wet cobbles. #line:econ_leave
+===
+
+action LightLighthouse() {
+    requires at(Lighthouse) && !beacon_lit;
+    modifies beacon_lit;
+    beacon_lit = true;
+    emit BeaconLit;
+}
+
+tag BeaconLit = beacon_lit;
+tag FullKit = (HarborPass in inv) && (LanternOil in inv);
+
+invariant GoldBounded: gold >= 0 && gold <= 12;
+reachable CanLightLighthouse: EF beacon_lit;
+no_softlock EconomyAlwaysSolvable: AG (!beacon_lit => EF beacon_lit);

@@ -1,0 +1,222 @@
+// JaquayScript Example 3 — The Sunken Reliquary
+//
+// A 7-region Jaquays dungeon demonstrating:
+//   - Two independent sampling-without-replacement pools (`sample ... from ...`):
+//       1) `relic_urn: set<Relic>` (SunSigil, MoonSigil, SkeletonKey, CursedIdol)
+//       2) `supply_cache: set<Supply>` (OilFlask, Whetstone) with `else` exhaustion branch
+//   - Two independent routes to the Sanctum:
+//       Route A (Combat): PullLever(Portcullis) -> Catacomb -> FightWarden -> Sanctum
+//       Route B (Stealth): Draw SkeletonKey + TuneChimes in Scriptorium -> Sanctum (skips Warden)
+//   - One-way Jaquays escape chute (Catacomb -> Atrium) & late-game lift shortcut (Sanctum <-> Atrium)
+//   - Cross-system synergies: Whetstone boosts Warden damage; OilFlask/SunSigil unlock chime tuning;
+//     drawing CursedIdol blocks claiming the Crown until purified at the Shrine.
+//   - 18 non-trivial safety, conservation, transition, CTL, reachability, and fair-LTL properties
+//     exhaustively verified across EVERY possible draw order without replacement.
+
+enum CombatOutcome { Win, Retreat }
+enum PuzzleOutcome { Solved, Jammed }
+enum Relic { SunSigil, MoonSigil, SkeletonKey, CursedIdol }
+enum Supply { OilFlask, Whetstone }
+enum Lever { Portcullis, SanctumLift }
+
+region Gate, Atrium, Armory, Catacomb, Shrine, Scriptorium, Sanctum;
+
+state {
+    loc: region = Gate;
+    relic_urn: set<Relic> = {SunSigil, MoonSigil, SkeletonKey, CursedIdol};
+    drawn_relics: set<Relic> = {};
+    supply_cache: set<Supply> = {OilFlask, Whetstone};
+    drawn_supplies: set<Supply> = {};
+    cache_exhausted: bool = false;
+    levers: map<Lever, bool> = { Portcullis: false, SanctumLift: false };
+    warden_alive: bool = true;
+    warden_hp: int[0..2] = 2;
+    chimes_tuned: bool = false;
+    curse_cleansed: bool = false;
+    gold: int[0..1] = 1;
+    has_crown: bool = false;
+}
+
+navmap {
+    edge Gate <-> Atrium when true;
+    edge Atrium <-> Armory when true;
+    edge Atrium <-> Shrine when true;
+    edge Atrium <-> Scriptorium when true;
+    // Armory portcullis leads down into the Catacomb
+    edge Armory <-> Catacomb when levers[Portcullis];
+    // One-way Jaquays escape chute from the Catacomb back up to the Atrium hub
+    edge Catacomb -> Atrium when true;
+    // Route A: Defeat the Stone Warden to force the Catacomb seal into the Sanctum
+    edge Catacomb <-> Sanctum when !warden_alive;
+    // Route B: Stealth/scholar route skips the Warden via SkeletonKey + tuned chimes
+    edge Scriptorium <-> Sanctum when (SkeletonKey in drawn_relics) && chimes_tuned;
+    // Late-game lift shortcut connecting Sanctum directly back to the Atrium hub
+    edge Sanctum <-> Atrium when levers[SanctumLift];
+}
+
+// Sampling without replacement #1: draw an unknown relic token from the sealed urn.
+// Model checker exhaustively explores ALL remaining tokens (every draw permutation!).
+action DrawRelic() {
+    requires at(Atrium) && !has_crown && !is_empty(relic_urn);
+    modifies relic_urn, drawn_relics;
+    ensures card(relic_urn) + card(drawn_relics) == 4;
+    sample r from relic_urn {
+        drawn_relics = drawn_relics union {r};
+        if r == CursedIdol {
+            emit CurseDrawn;
+        } else {
+            emit RelicDrawn;
+        }
+    }
+}
+
+// Sampling without replacement #2: scavenge supplies from the Armory crate;
+// when the crate runs dry, the `else` branch records exhaustion cleanly.
+action ScavengeCache() {
+    requires at(Armory) && !has_crown && !cache_exhausted;
+    modifies supply_cache, drawn_supplies, cache_exhausted;
+    ensures card(supply_cache) + card(drawn_supplies) == 2;
+    sample s from supply_cache {
+        drawn_supplies = drawn_supplies union {s};
+        emit SupplyDrawn;
+    } else {
+        cache_exhausted = true;
+        emit CacheEmpty;
+    }
+}
+
+// Parameterized lever action over `map<Lever, bool>`
+action PullLever(l: Lever) {
+    requires !levers[l];
+    requires (l == Portcullis => (at(Armory) && !has_crown)) && (l == SanctumLift => at(Sanctum));
+    modifies levers;
+    ensures levers[l];
+    levers[l] = true;
+    emit LeverPulled;
+}
+
+// Host action #1: Combat with the Stone Warden in the Catacomb.
+// Having sampled Whetstone from the supply cache doubles strike damage (one-shot win!).
+host action FightWarden() -> CombatOutcome {
+    requires at(Catacomb) && warden_alive && !has_crown;
+    modifies warden_hp, warden_alive, loc;
+    match outcome {
+        Win => {
+            if (Whetstone in drawn_supplies) || warden_hp == 1 {
+                warden_hp = 0;
+                warden_alive = false;
+                emit WardenDefeated;
+            } else {
+                warden_hp -= 1;
+                emit WardenDamaged;
+            }
+        }
+        Retreat => {
+            // Knocked back up the chute to Atrium; never softlocks
+            loc = Atrium;
+            emit WardenRetreat;
+        }
+    }
+}
+
+// Host action #2: Resonant chime puzzle in the Scriptorium (unlocked by SunSigil or OilFlask).
+host action TuneChimes() -> PuzzleOutcome {
+    requires at(Scriptorium) && !has_crown && !chimes_tuned && ((SunSigil in drawn_relics) || (OilFlask in drawn_supplies));
+    modifies chimes_tuned;
+    match outcome {
+        Solved => {
+            chimes_tuned = true;
+            emit ChimesTuned;
+        }
+        Jammed => {
+            emit ChimesJammed;
+        }
+    }
+}
+
+// Cleanse the CursedIdol at the Shrine (costs 1 gold, or free if MoonSigil was drawn).
+action PurifyCurse() {
+    requires at(Shrine) && (CursedIdol in drawn_relics) && !curse_cleansed && (gold >= 1 || (MoonSigil in drawn_relics));
+    modifies curse_cleansed, gold;
+    ensures curse_cleansed;
+    if MoonSigil !in drawn_relics {
+        gold -= 1;
+    }
+    curse_cleansed = true;
+    emit CurseCleansed;
+}
+
+// Goal action: claim the Sunken Crown inside the Sanctum.
+action ClaimCrown() {
+    requires at(Sanctum) && !has_crown;
+    requires (SunSigil in drawn_relics) || (MoonSigil in drawn_relics);
+    requires (CursedIdol !in drawn_relics) || curse_cleansed;
+    modifies has_crown;
+    ensures has_crown;
+    has_crown = true;
+    emit CrownClaimed;
+}
+
+title: Curator
+location: Atrium
+requires: !has_crown
+modifies: gold
+---
+Curator: Four relics sleep in the urn ({card(relic_urn)} left). Draw wisely—one is cursed. Gold: {gold}. #line:cur_01
+-> Consult the reliquary ledger (1 gold) <<if gold >= 1>> <<once>>
+    <<set gold -= 1>>
+    <<detour ReliquaryLore>>
+    Curator: Remember—the Moon Sigil purifies the idol without coin. #line:cur_02
+-> Answer the reliquary riddle for a coin <<if gold == 0>>
+    Curator: What shrinks every time you draw from it without replacement? #line:cur_03
+    -> A finite urn
+        Curator: Precise. Take this coin for the Shrine's rite. #line:cur_04
+        <<set gold +|= 1>>
+        <<emit CoinEarned>>
+    -> An endless sea
+        Curator: Not quite—finite sets strictly shrink. #line:cur_05
+-> Leave
+    Curator: The Atrium connects all wings. #line:cur_06
+===
+
+title: ReliquaryLore
+requires: true
+modifies:
+---
+Inscription: Two ways lead to the Sanctum—force through the Catacomb Warden, or key and chime through the Scriptorium. #line:lore_01
+<<return>>
+===
+
+// --- Sampling-Without-Replacement Conservation & Partition Laws ---
+invariant UrnDisjoint: is_empty(relic_urn intersect drawn_relics);
+invariant UrnConservation: card(relic_urn) + card(drawn_relics) == 4;
+invariant CacheDisjoint: is_empty(supply_cache intersect drawn_supplies);
+invariant CacheConservation: card(supply_cache) + card(drawn_supplies) == 2;
+invariant CacheExhaustedAccurate: cache_exhausted => is_empty(supply_cache);
+transition_invariant UrnMonotonicDrain: (relic_urn' subset relic_urn) && (drawn_relics subset drawn_relics');
+transition_invariant CacheMonotonicDrain: (supply_cache' subset supply_cache) && (drawn_supplies subset drawn_supplies');
+transition_invariant AtMostOneRelicPerStep: (card(relic_urn) - card(relic_urn')) <= 1;
+
+// --- Cross-System Causal & Gating Safety Invariants ---
+invariant CurseBlocksCrown: ((CursedIdol in drawn_relics) && !curse_cleansed) => !has_crown;
+invariant SanctumAccessEarned: at(Sanctum) => (!warden_alive || ((SkeletonKey in drawn_relics) && chimes_tuned));
+invariant WardenHpConsistent: warden_alive <=> (warden_hp > 0);
+invariant CleanseRequiresCurse: curse_cleansed => (CursedIdol in drawn_relics);
+transition_invariant CrownMonotonic: has_crown => has_crown';
+deadlock_free NeverStuck;
+
+// --- Branching-Time CTL: Anti-Softlock across EVERY draw order, Returnability, EU ---
+no_softlock AlwaysWinnable: AG (!has_crown => EF has_crown);
+ctl AlwaysReturnToHub: AG (EF at(Atrium));
+ctl CleanApproachWitness: E [ !has_crown U (at(Sanctum) && !has_crown) ];
+
+// --- Non-Vacuity Reachability Witnesses ---
+reachable CanWinAfterCursedDraw: EF ((CursedIdol in drawn_relics) && curse_cleansed && has_crown);
+reachable CanWinWithoutCurse: EF ((CursedIdol !in drawn_relics) && has_crown);
+reachable CanExhaustBothPools: EF (is_empty(relic_urn) && cache_exhausted);
+reachable StealthRouteViable: EF (at(Sanctum) && warden_alive);
+reachable CombatRouteViable: EF (at(Sanctum) && (SkeletonKey !in drawn_relics));
+
+// --- Fair Linear-Time Liveness & Weak-Until ---
+temporal ChimesFairProgress: weak_fair(TuneChimes::Solved) => ((at(Scriptorium) && !chimes_tuned && ((SunSigil in drawn_relics) || (OilFlask in drawn_supplies))) ~> (chimes_tuned || !at(Scriptorium)));
+temporal NoCrownBeforeSigil: !has_crown weak_until ((SunSigil in drawn_relics) || (MoonSigil in drawn_relics));

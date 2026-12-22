@@ -1,0 +1,16 @@
+[package]
+name = "jaquay-checker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Explicit-state Safety, CTL (anti-softlock), and LTL+Fairness model checker for JaquayScript."
+
+[dependencies]
+jaquay-ir = { workspace = true }
+jaquay-kernel = { workspace = true }
+jaquay-lang = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

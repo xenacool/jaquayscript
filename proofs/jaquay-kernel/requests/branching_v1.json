@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../../crates/jaquay-kernel/src",
+    "crate_root": "v1.rs",
+    "crate_name": "jaquay_kernel_v1",
+    "source_files": ["v1.rs"]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [
+      "bitset_bit",
+      "bitset_contains",
+      "bitset_insert",
+      "bitset_remove",
+      "in_bounds",
+      "clamp_i64",
+      "checked_add_safe",
+      "checked_sub_safe",
+      "checked_div_safe",
+      "sat_add_bounded",
+      "sat_sub_bounded",
+      "detour_push_packed",
+      "detour_top_packed",
+      "detour_pop_packed",
+      "nav_can_step"
+    ]
+  },
+  "proof": {
+    "source_root": "..",
+    "sources": [
+      { "module": "Spec", "path": "SpecBranching.lean", "role": "specification" },
+      { "module": "Proof", "path": "ProofBranching.lean", "role": "proof" }
+    ]
+  }
+}

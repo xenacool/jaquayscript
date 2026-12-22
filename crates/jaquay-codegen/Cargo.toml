@@ -1,0 +1,16 @@
+[package]
+name = "jaquay-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dafny-style Rust codegen and NavMapContract generator for JaquayScript."
+
+[dependencies]
+jaquay-ir = { workspace = true }
+jaquay-kernel = { workspace = true }
+jaquay-runtime = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+jaquay-lang = { workspace = true }
+proptest = { workspace = true }

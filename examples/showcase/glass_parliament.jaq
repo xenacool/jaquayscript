@@ -1,0 +1,154 @@
+// Showcase 1: The Glass Parliament — Braided Political Convergence
+// Demonstrates:
+//   - Multi-file `include` + zero-state-cost reactive `ambient` bystanders
+//   - 3-variable `<<match (faction, evidence, betrayed) exhaustive_reachable>>`
+//   - `meaningful_choice` (proving choices strictly diverge at convergence, no illusion of choice)
+//   - `reaction_coverage` (proving at least 8 distinct braided climax outcomes)
+//   - Parameterized host effects `<<emit ...>>` + `no_softlock`
+
+region Rotunda, ArchiveVault, EnvoySuite, ParliamentFloor;
+
+enum Faction { Undecided, Artificers, Navigators }
+enum Evidence { Missing, Ledger, Forged }
+enum Ruling {
+    Pending,
+    GuildCharter,
+    GuildTruce,
+    GuildInquiry,
+    GuildPurge,
+    FleetMandate,
+    FleetTruce,
+    FleetInquiry,
+    FleetCoup,
+}
+
+state {
+    location: region = Rotunda;
+    faction: Faction = Undecided;
+    evidence: Evidence = Missing;
+    betrayed: bool = false;
+    voted: bool = false;
+    ruling: Ruling = Pending;
+}
+
+navmap {
+    edge Rotunda <-> ArchiveVault when faction != Undecided;
+    edge Rotunda <-> EnvoySuite when faction != Undecided;
+    edge Rotunda <-> ParliamentFloor when faction != Undecided;
+}
+
+include "glass_parliament_bystanders.jaq.inc";
+
+action PledgeArtificers() {
+    requires location == Rotunda && faction == Undecided && !voted
+        else "You have already pledged a banner for this session.";
+    modifies faction;
+    faction = Artificers;
+    emit BannerRaised("Artificers");
+}
+
+action PledgeNavigators() {
+    requires location == Rotunda && faction == Undecided && !voted
+        else "You have already pledged a banner for this session.";
+    modifies faction;
+    faction = Navigators;
+    emit BannerRaised("Navigators");
+}
+
+action RecoverLedger() {
+    requires location == ArchiveVault && evidence == Missing && !voted;
+    modifies evidence;
+    evidence = Ledger;
+    emit EvidenceFiled("Ledger", faction);
+}
+
+action ForgeSeal() {
+    requires location == ArchiveVault && evidence == Missing && !voted;
+    modifies evidence;
+    evidence = Forged;
+    emit EvidenceFiled("Forged", faction);
+}
+
+action BetrayEnvoy() {
+    requires location == EnvoySuite && !betrayed && !voted;
+    modifies betrayed;
+    betrayed = true;
+    emit EnvoySilenced(faction);
+}
+
+title: ParliamentVote
+location: ParliamentFloor
+requires: !voted else "The Glass Parliament has already cast its final ruling."
+modifies: voted, ruling
+---
+Speaker: "The bell tolls. Place your banner and your proof before the Glass Parliament." #line:vote_open
+<<match (faction, evidence, betrayed) exhaustive_reachable>>
+    <<case (Artificers, Ledger, false)>>
+        Speaker: "With the true ledger and an unbroken envoy, the Artificer Charter passes!" #line:vote_art_charter
+        <<set ruling = GuildCharter>>
+        <<emit ProclaimRuling("GuildCharter", faction)>>
+    <<case (Artificers, Missing, false)>>
+        Speaker: "Without proof, the Artificers settle for a narrow Guild Truce." #line:vote_art_truce
+        <<set ruling = GuildTruce>>
+        <<emit ProclaimRuling("GuildTruce", faction)>>
+    <<case (Artificers, Forged, false)>>
+        Speaker: "The forged wax cracks! An Artificer Inquiry suspends the chamber." #line:vote_art_inq
+        <<set ruling = GuildInquiry>>
+        <<emit ProclaimRuling("GuildInquiry", faction)>>
+    <<case (Artificers, Ledger, true)>>
+        Speaker: "Armed with the ledger and a silenced envoy, the Artificers enforce a Guild Purge." #line:vote_art_purge
+        <<set ruling = GuildPurge>>
+        <<emit ProclaimRuling("GuildPurge", faction)>>
+    <<case (Artificers, Missing, true)>>
+        Speaker: "Betrayal without evidence triggers a Guild Inquiry." #line:vote_art_miss_betr
+        <<set ruling = GuildInquiry>>
+        <<emit ProclaimRuling("GuildInquiry", faction)>>
+    <<case (Artificers, Forged, true)>>
+        Speaker: "Forgery paired with betrayal crowns a ruthless Guild Purge!" #line:vote_art_forg_betr
+        <<set ruling = GuildPurge>>
+        <<emit ProclaimRuling("GuildPurge", faction)>>
+    <<case (Navigators, Ledger, false)>>
+        Speaker: "With the true ledger and loyal envoy, the Fleet Mandate is ratified!" #line:vote_nav_mandate
+        <<set ruling = FleetMandate>>
+        <<emit ProclaimRuling("FleetMandate", faction)>>
+    <<case (Navigators, Missing, false)>>
+        Speaker: "Without proof, the Navigators broker a cautious Fleet Truce." #line:vote_nav_truce
+        <<set ruling = FleetTruce>>
+        <<emit ProclaimRuling("FleetTruce", faction)>>
+    <<case (Navigators, Forged, false)>>
+        Speaker: "The forged seal is exposed! A Fleet Inquiry freezes the docks." #line:vote_nav_inq
+        <<set ruling = FleetInquiry>>
+        <<emit ProclaimRuling("FleetInquiry", faction)>>
+    <<case (Navigators, Ledger, true)>>
+        Speaker: "With the ledger seized and the envoy silenced, the Fleet stages a Coup!" #line:vote_nav_coup
+        <<set ruling = FleetCoup>>
+        <<emit ProclaimRuling("FleetCoup", faction)>>
+    <<case (Navigators, Missing, true)>>
+        Speaker: "Betrayal with empty hands drags the Fleet into Inquiry." #line:vote_nav_miss_betr
+        <<set ruling = FleetInquiry>>
+        <<emit ProclaimRuling("FleetInquiry", faction)>>
+    <<case (Navigators, Forged, true)>>
+        Speaker: "A forged seal and a silenced envoy seal the Fleet Coup!" #line:vote_nav_forg_betr
+        <<set ruling = FleetCoup>>
+        <<emit ProclaimRuling("FleetCoup", faction)>>
+<<endmatch>>
+<<set voted = true>>
+===
+
+invariant RulingMatchesVote: voted <=> (ruling != Pending);
+no_softlock AlwaysCanVote: AG (EF voted);
+
+meaningful_choice FactionMatters:
+    faction == Artificers vs faction == Navigators
+    at voted
+    strictly_differ_on (ruling);
+
+meaningful_choice BetrayalReshapesClimax:
+    betrayed vs !betrayed
+    at voted
+    differ_on (ruling);
+
+reaction_coverage EightDistinctRulings:
+    at voted
+    over (ruling)
+    min_distinct 8;

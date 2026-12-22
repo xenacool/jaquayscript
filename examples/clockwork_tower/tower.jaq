@@ -1,0 +1,221 @@
+// JaquayScript Example 2 — The Clockwork Tower
+//
+// A multi-floor Jaquays-style tower:
+//   Floor 0: Gate -> Atrium (hub) <-> Workshop
+//   Floor 1: Gallery (guarded by a clockwork Sentry) <-> Library
+//   Floor 2: Clockworks (rune-gear puzzle) <-> Belfry (goal: ring the great bell)
+//
+// Jaquays features (multiple routes, loops, one-way drops, gated shortcuts):
+//   - Two independent routes to the Library: fight through the Sentry in the Gallery, OR ride the
+//     Workshop dumbwaiter (needs the Copper gear from the Tinker).
+//   - One-way floor grate drop Clockworks -> Gallery.
+//   - Late-game lift shortcut Belfry <-> Atrium once its lever is pulled.
+//   - Host actions for real-time combat and an engine-side puzzle with exhaustive outcome enums.
+//   - A total map `levers: map<Lever, bool>` driven by ONE parameterized action `PullLever(l: Lever)`.
+//   - Yarn dialogue with <<once>>, conditional options, nested choices, and nested <<detour>>s.
+//   - Safety, transition invariants, deadlock freedom, reachability, CTL anti-softlock, and LTL
+//     liveness under weak fairness.
+
+enum CombatOutcome { Win, Flee }
+enum PuzzleOutcome { Solved, Jammed }
+enum Gear { Brass, Copper, Silver }
+enum Lever { Stair, Lift }
+
+region Gate, Atrium, Workshop, Gallery, Library, Clockworks, Belfry;
+
+state {
+    loc: region = Gate;
+    gears: set<Gear> = {};
+    levers: map<Lever, bool> = { Stair: false, Lift: false };
+    sentry_active: bool = true;
+    sentry_hp: int[0..2] = 2;
+    oil: int[0..3] = 1;
+    clock_wound: bool = false;
+    bell_rung: bool = false;
+    lore_heard: int[0..3] = 0;
+}
+
+navmap {
+    edge Gate <-> Atrium when true;
+    edge Atrium <-> Workshop when true;
+    // Grand staircase portcullis, raised by the lever in the Workshop
+    edge Atrium <-> Gallery when levers[Stair];
+    // The Sentry blocks the Library doors while it is active
+    edge Gallery <-> Library when !sentry_active;
+    // Dumbwaiter (Copper crank): alternate route that skips the Sentry entirely. It MUST run both
+    // ways — see tower_softlock_bug.jaq for the softlock a one-way dumbwaiter causes.
+    edge Workshop <-> Library when Copper in gears;
+    edge Library <-> Clockworks when true;
+    // One-way floor grate drop back down to the Gallery
+    edge Clockworks -> Gallery when true;
+    // Belfry hatch opens once the great clock is wound
+    edge Clockworks <-> Belfry when clock_wound;
+    // Late-game lift shortcut back to the hub
+    edge Belfry <-> Atrium when levers[Lift];
+}
+
+// One parameterized action covers every lever: the Stair lever (Workshop) raises the portcullis,
+// the Lift lever (Belfry, needs the wound clock's power) starts the lift.
+action PullLever(l: Lever) {
+    requires !levers[l];
+    requires (l == Stair => at(Workshop)) && (l == Lift => (at(Belfry) && clock_wound));
+    modifies levers;
+    ensures levers[l];
+    levers[l] = true;
+    emit LeverPulled;
+}
+
+action TakeBrassGear() {
+    requires at(Workshop) && (Brass !in gears);
+    modifies gears;
+    ensures Brass in gears;
+    gears = gears union {Brass};
+    emit GearCollected;
+}
+
+// Nondeterministic world action: rummaging may or may not turn up an oil can
+action SearchRubble() {
+    requires at(Workshop) && oil < 3;
+    modifies oil;
+    nondet {
+        FoundOil => { oil +|= 1; emit OilFound; }
+        Nothing => { }
+    }
+}
+
+host action FightSentry() -> CombatOutcome {
+    requires at(Gallery) && sentry_active;
+    modifies sentry_hp, sentry_active, loc;
+    match outcome {
+        Win => {
+            if sentry_hp == 1 {
+                sentry_hp = 0;
+                sentry_active = false;
+                emit SentryDisabled;
+            } else {
+                sentry_hp -= 1;
+                emit SentryDamaged;
+            }
+        }
+        Flee => {
+            // The Sentry chases the player back down the stairs (never a softlock!)
+            loc = Atrium;
+        }
+    }
+}
+
+host action WindClock() -> PuzzleOutcome {
+    requires at(Clockworks) && !clock_wound && (Brass in gears) && (Silver in gears) && oil >= 1;
+    modifies clock_wound, oil;
+    match outcome {
+        Solved => {
+            clock_wound = true;
+            oil -= 1;
+            emit ClockWound;
+        }
+        Jammed => {
+            // A jam costs nothing; the player may retry forever
+            emit ClockJammed;
+        }
+    }
+}
+
+action RingBell() {
+    requires at(Belfry) && clock_wound && !bell_rung;
+    modifies bell_rung;
+    ensures bell_rung;
+    bell_rung = true;
+    emit BellRung;
+}
+
+title: Tinker
+location: Workshop
+requires: true
+ensures: old(gears) subset gears
+modifies: gears, lore_heard
+---
+Tinker: Mind the sparks! {count l in Lever :: levers[l]} of 2 levers are thrown. #mood:busy #line:tinker_01
+-> Ask for a spare gear <<if Copper !in gears>> <<once>>
+    <<detour TowerLore>>
+    Tinker: Here, a copper cog. It fits the old dumbwaiter crank, too. #line:tinker_02
+    <<set gears = gears union {Copper}>>
+    <<emit GearCollected>>
+-> Ask about the tower
+    <<detour TowerLore>>
+-> Leave
+    Tinker: Back to work, then. #line:tinker_03
+===
+
+title: TowerLore
+requires: true
+modifies: lore_heard
+---
+Tinker: Three floors, three gears, one great clock. Wind it and the belfry opens. #line:lore_01
+<<set lore_heard +|= 1>>
+<<detour ClockmakerLegend>>
+<<return>>
+===
+
+title: ClockmakerLegend
+requires: true
+modifies:
+---
+Tinker: They say the clockmaker built a lift so she'd never climb those stairs twice. #line:lore_02
+-> Where is the lift?
+    Tinker: Up in the belfry, of course. It needs power before it will move. #line:lore_03
+-> Nod politely
+    Tinker: Hmph. Nobody listens to the old stories. #line:lore_04
+<<return>>
+===
+
+title: Librarian
+location: Library
+requires: true
+ensures: old(gears) subset gears
+modifies: gears, lore_heard
+---
+Librarian: Shh. The silver gear rests with me—earn it with wit. #line:lib_01
+-> Answer the riddle <<if Silver !in gears>>
+    Librarian: What has hands but cannot clap? #line:lib_02
+    -> A clock
+        Librarian: Correct. Take the silver gear. #line:lib_03
+        <<set gears = gears union {Silver}>>
+        <<assert Silver in gears>>
+        <<emit GearCollected>>
+    -> A statue
+        Librarian: Statues have no hands worth mentioning. Try again later. #line:lib_04
+-> Browse the tower histories
+    <<detour TowerLore>>
+-> Leave
+    Librarian: Return the books on your way out. #line:lib_05
+===
+
+// --- Safety, Transition Invariants, and Deadlock Freedom ---
+invariant BelfryNeedsWoundClock: at(Belfry) => clock_wound;
+invariant SentryHpConsistent: sentry_active <=> sentry_hp > 0;
+invariant LibraryAccessEarned: at(Library) => (!sentry_active || (Copper in gears));
+invariant BellNeedsClock: bell_rung => clock_wound;
+invariant LiftNeedsClock: levers[Lift] => clock_wound;
+invariant LeverCountBounded: (count l in Lever :: levers[l]) <= 2;
+transition_invariant LeversStayPulled: forall l in Lever :: (levers[l] => levers'[l]);
+transition_invariant GearsNeverLost: gears subset gears';
+transition_invariant BellStaysRung: bell_rung => bell_rung';
+deadlock_free NeverStuck;
+
+// --- Reachability (no dead content) ---
+reachable CanRingBell: EF bell_rung;
+reachable DumbwaiterRouteSkipsSentry: at(Library) && sentry_active;
+reachable SentryRouteWithoutCopper: at(Library) && (Copper !in gears);
+reachable NestedLoreDetour: visited(ClockmakerLegend);
+reachable LiftShortcutUsable: at(Atrium) && levers[Lift];
+reachable BothLeversPulled: forall l in Lever :: levers[l];
+
+// --- Branching-Time CTL: Anti-Softlock & Hub Returnability ---
+no_softlock AlwaysWinnable: AG (!bell_rung => EF bell_rung);
+ctl AlwaysReturnToAtrium: AG (EF at(Atrium));
+ctl LiftReturnsToHub: AG ((at(Belfry) && levers[Lift] && !in_dialogue) => can_reach(Atrium));
+
+// --- Linear-Time Temporal Liveness under Fairness ---
+// The clock puzzle may jam any number of times; under weak fairness for a successful wind, a
+// player who keeps working the puzzle either winds the clock or walks away.
+temporal WindingProgress: weak_fair(WindClock::Solved) => ((at(Clockworks) && !clock_wound) ~> (clock_wound || !at(Clockworks)));

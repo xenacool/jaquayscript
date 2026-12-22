@@ -1,0 +1,59 @@
+// Tutorial Chapter 7: Splitting Files, Slicing, and Host Integration
+// Combines `include`, `slice`, `emit`, localization `#line:` tags, and codegen.
+
+region Pier, Gatehouse, LanternRoom;
+
+state {
+    loc: region = Pier;
+    coins: int[0..10] = 5;
+    rumor_count: int[0..4] = 0;
+    has_key: bool = false;
+    beacon_lit: bool = false;
+}
+
+include "07_harbor_cast.jaq.inc";
+
+navmap {
+    edge Pier <-> Gatehouse;
+    edge Gatehouse <-> LanternRoom when has_key;
+}
+
+action ChatWithSailors() {
+    requires at(Pier) && rumor_count < 4 && !beacon_lit;
+    modifies rumor_count;
+    rumor_count += 1;
+}
+
+title: HarborKeeper
+location: Gatehouse
+requires: !has_key && !beacon_lit
+modifies: coins, has_key
+---
+Keeper: Five coins for the brass key, same as always. #line:tut7_intro
+-> Buy the lantern key (5 coins) <<if coins >= 5>> <<once>>
+    <<set coins -= 5>>
+    <<set has_key = true>>
+    <<emit KeyBought(coins)>>
+    Keeper: Straight up the iron stairs. #line:tut7_bought
+    <<interject Maren when BeaconReady>>
+        Maren: Good, we've got it. Let's get the lamp burning. #line:tut7_maren
+    <<endinterject>>
+-> Leave
+    Keeper: Suit yourself. #line:tut7_leave
+===
+
+action LightBeacon() {
+    requires at(LanternRoom) && !beacon_lit;
+    modifies beacon_lit;
+    beacon_lit = true;
+    emit BeaconLit(coins);
+}
+
+// Abstract cosmetic `rumor_count` so safety checks stay fast on large worlds.
+slice CoreBeacon {
+    abstract rumor_count;
+}
+
+invariant LanternNeedsKey: at(LanternRoom) => has_key;
+reachable CanLightBeacon: EF beacon_lit;
+no_softlock AlwaysWinnable: AG (!beacon_lit => EF beacon_lit);

@@ -1,0 +1,42 @@
+// Tutorial Chapter 2 (Buggy): A Classic Shop Softlock
+// The player starts with 5 coins, can spend them on a spyglass at the Pier,
+// and then can never afford the lantern key at the Gatehouse.
+
+region Pier, Gatehouse, LanternRoom;
+
+state {
+    loc: region = Pier;
+    coins: int[0..10] = 5;
+    has_spyglass: bool = false;
+    has_key: bool = false;
+    beacon_lit: bool = false;
+}
+
+navmap {
+    edge Pier <-> Gatehouse;
+    edge Gatehouse <-> LanternRoom when has_key;
+}
+
+action BuySpyglass() {
+    requires at(Pier) && !has_spyglass && coins >= 5;
+    modifies coins, has_spyglass;
+    coins -= 5;
+    has_spyglass = true;
+}
+
+action BuyLanternKey() {
+    requires at(Gatehouse) && !has_key && coins >= 5;
+    modifies coins, has_key;
+    coins -= 5;
+    has_key = true;
+}
+
+action LightBeacon() {
+    requires at(LanternRoom) && !beacon_lit;
+    modifies beacon_lit;
+    beacon_lit = true;
+}
+
+invariant CoinsStayValid: coins >= 0;
+reachable CanLightBeacon: EF beacon_lit;
+no_softlock AlwaysWinnable: AG (!beacon_lit => EF beacon_lit);

@@ -1,0 +1,187 @@
+// Showcase: Mortal Cast, Killable-NPC Failsafes & Companion Interjection Hooks (Issue #25)
+//
+// Models a party-CRPG / lethal-NPC quest with:
+//   - Mortal questgiver `Archivist` and stand-in `Clerk` (both killable / alienatable)
+//   - Corpse-clue + stand-in fallback ensuring `failsafe_completable` holds even under murderhobo (`max_kills all`)
+//   - Companions `Vespera` (in party) and `Corvus` (recruitable at Camp) with disposition tracking
+//   - Zero-state-cost inline `<<interject>>` and priority `<<interject_slot TreatyBanter max 1>>` hooks
+
+region Camp, Archive, Council;
+
+state {
+    loc: region = Camp;
+    has_cipher: bool = false;
+    oath_broken: bool = false;
+    treaty_signed: bool = false;
+    ended: bool = false;
+}
+
+actor Archivist {
+    home: Archive;
+    status: Alive;
+    killable: true;
+}
+
+actor Clerk {
+    home: Archive;
+    status: Alive;
+    killable: true;
+    stationary: true;
+}
+
+actor Chronicler {
+    home: Council;
+    status: Alive;
+    killable: false;
+    stationary: true;
+}
+
+actor Vespera {
+    home: Camp;
+    status: Alive;
+    disposition: int[-5..5] = 1;
+    companion: true;
+    in_party: true;
+    killable: true;
+}
+
+actor Corvus {
+    home: Camp;
+    status: Alive;
+    disposition: int[-5..5] = 0;
+    companion: true;
+    in_party: false;
+    killable: true;
+}
+
+tag OathBroken = oath_broken;
+tag ArchivistFallen = !alive(Archivist);
+tag PartyFull = in_party(Vespera) && in_party(Corvus);
+
+navmap {
+    edge Camp <-> Archive when true;
+    edge Archive <-> Council when true;
+    edge Camp <-> Council when has_cipher;
+}
+
+action RecruitCorvus() {
+    requires at(Camp);
+    requires alive(Corvus) && !in_party(Corvus);
+    requires !ended;
+    modifies Corvus;
+    recruit(Corvus);
+    emit CompanionJoined("Corvus");
+}
+
+action DismissCorvus() {
+    requires in_party(Corvus);
+    requires !ended;
+    modifies Corvus;
+    dismiss(Corvus);
+}
+
+action BreakOath() {
+    requires !oath_broken && !ended;
+    modifies oath_broken, Vespera;
+    oath_broken = true;
+    if present(Vespera) {
+        Vespera.disposition -|= 2;
+    }
+    emit OathShattered;
+}
+
+// Direct player attack on Archivist (also covered adversarially by failsafe_completable)
+action AttackArchivist() {
+    requires present(Archivist) && !ended;
+    modifies Archivist;
+    kill(Archivist);
+    emit ActorSlain("Archivist");
+}
+
+// Failsafe Path 1 (Corpse clue): if Archivist is dead, loot the cipher from the body.
+action LootArchivistCorpse() {
+    requires at(Archivist.loc) && dead(Archivist) && !has_cipher && !ended;
+    modifies has_cipher;
+    has_cipher = true;
+    emit CorpseClueFound("Archivist");
+}
+
+// Failsafe Path 2 (Archive ledger fallback): if Archivist is hostile or captured (or dead)
+// and even if Clerk is also gone, break into the sealed ledger to recover the cipher.
+action CrackSealedLedger() {
+    requires at(Archive) && !alive(Archivist) && !has_cipher && !ended;
+    modifies has_cipher;
+    has_cipher = true;
+    emit LedgerRecovered;
+}
+
+title: TalkArchivist
+location: Archive
+requires: present(Archivist) && !has_cipher && !ended
+modifies: has_cipher
+---
+Archivist: Take the royal cipher to the Council. #line:arch_cipher
+<<set has_cipher = true>>
+<<interject Vespera when OathBroken>>
+    Vespera: Careful—the Archivist hasn't heard about the broken oath yet. #line:vp_arch_oath
+    <<emit CompanionReact("Vespera", "warn")>>
+<<endinterject>>
+===
+
+title: TalkClerk
+location: Archive
+requires: present(Clerk) && !alive(Archivist) && !has_cipher && !ended
+modifies: has_cipher
+---
+Clerk: With the Archivist gone, I have the backup cipher copy. #line:clerk_backup
+<<set has_cipher = true>>
+===
+
+title: CouncilHearing
+location: Council
+requires: has_cipher && !ended
+modifies: treaty_signed, ended
+---
+Chronicler: The cipher is verified. The treaty stands sealed. #line:council_seal
+<<interject_slot TreatyBanter max 1>>
+<<set treaty_signed = true>>
+<<set ended = true>>
+<<emit TreatySealed>>
+===
+
+interject: Vespera
+at: TreatyBanter
+when: OathBroken
+---
+Vespera: You sealed it after breaking your oath—bold, if reckless. #line:vp_treaty_oath
+<<emit CompanionReact("Vespera", "disapproves")>>
+===
+
+interject: Corvus
+at: TreatyBanter
+---
+Corvus: Historically speaking, this treaty will fascinate scholars for centuries. #line:corvus_treaty
+<<emit CompanionReact("Corvus", "approves")>>
+===
+
+slice WithoutCorvus {
+    abstract Corvus;
+}
+
+invariant PartyLiveness: forall a in Actor :: in_party(a) => alive(a);
+invariant VesperaDispBounds: Vespera.disposition >= -5 && Vespera.disposition <= 5;
+reachable CanSignTreaty: treaty_signed;
+reachable CanReachFullParty: PartyFull;
+no_softlock MainCompletable: AG (!ended => EF treaty_signed);
+failsafe_completable SingleNpcFailsafe:
+    goal (treaty_signed)
+    unless (ended)
+    adversary (Dead, Hostile)
+    strike (anywhere)
+    max_kills 1;
+failsafe_completable MurderhoboFailsafe:
+    goal (treaty_signed)
+    unless (ended)
+    adversary (Dead, Hostile)
+    strike (anywhere)
+    max_kills all;

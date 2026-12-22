@@ -1,0 +1,68 @@
+// Showcase 1b (BUG): The Glass Parliament — Illusion of Choice Bug
+// Deliberately collapses both factions into the same ruling when `evidence == Ledger`,
+// causing `meaningful_choice FactionMatters` to FAIL with a replayed counterexample!
+
+region Rotunda, ArchiveVault, ParliamentFloor;
+
+enum Faction { Undecided, Artificers, Navigators }
+enum Evidence { Missing, Ledger }
+enum Ruling { Pending, SharedCharter, GuildTruce, FleetTruce }
+
+state {
+    location: region = Rotunda;
+    faction: Faction = Undecided;
+    evidence: Evidence = Missing;
+    voted: bool = false;
+    ruling: Ruling = Pending;
+}
+
+navmap {
+    edge Rotunda <-> ArchiveVault when faction != Undecided;
+    edge Rotunda <-> ParliamentFloor when faction != Undecided;
+}
+
+action PledgeArtificers() {
+    requires location == Rotunda && faction == Undecided && !voted;
+    modifies faction;
+    faction = Artificers;
+}
+
+action PledgeNavigators() {
+    requires location == Rotunda && faction == Undecided && !voted;
+    modifies faction;
+    faction = Navigators;
+}
+
+action RecoverLedger() {
+    requires location == ArchiveVault && evidence == Missing && !voted;
+    modifies evidence;
+    evidence = Ledger;
+}
+
+title: ParliamentVote
+location: ParliamentFloor
+requires: !voted
+modifies: voted, ruling
+---
+<<match (faction, evidence) exhaustive_reachable>>
+    <<case (Artificers, Ledger)>>
+        Speaker: "The charter passes."
+        <<set ruling = SharedCharter>>
+    <<case (Navigators, Ledger)>>
+        // BUG: writer collapsed Navigators + Ledger into the exact same SharedCharter ruling!
+        Speaker: "The charter passes."
+        <<set ruling = SharedCharter>>
+    <<case (Artificers, Missing)>>
+        Speaker: "Guild truce."
+        <<set ruling = GuildTruce>>
+    <<case (Navigators, Missing)>>
+        Speaker: "Fleet truce."
+        <<set ruling = FleetTruce>>
+<<endmatch>>
+<<set voted = true>>
+===
+
+meaningful_choice FactionMatters:
+    faction == Artificers vs faction == Navigators
+    at voted
+    strictly_differ_on (ruling);

@@ -1,0 +1,40 @@
+// Tutorial Chapter 3 (Buggy): An Impossible Dialogue Condition
+// The writer accidentally asks for 8 coins when the player only ever has 5.
+// JaquayScript flags the dead choice AND catches the softlock.
+
+region Pier, Gatehouse, LanternRoom;
+
+state {
+    loc: region = Pier;
+    coins: int[0..10] = 5;
+    has_key: bool = false;
+    beacon_lit: bool = false;
+}
+
+navmap {
+    edge Pier <-> Gatehouse;
+    edge Gatehouse <-> LanternRoom when has_key;
+}
+
+title: HarborKeeper
+location: Gatehouse
+requires: !beacon_lit
+modifies: coins, has_key
+---
+Keeper: Fog's rolling in thick tonight. #line:tut3b_01
+// BUG: player starts with 5 coins and has no way to earn more!
+-> Buy the lantern key (8 coins) <<if coins >= 8 && !has_key>> <<once>>
+    <<set coins -= 8>>
+    <<set has_key = true>>
+    Keeper: Keep it dry. #line:tut3b_02
+-> Leave
+    Keeper: Mind the steps. #line:tut3b_03
+===
+
+action LightBeacon() {
+    requires at(LanternRoom) && !beacon_lit;
+    modifies beacon_lit;
+    beacon_lit = true;
+}
+
+no_softlock AlwaysWinnable: AG (!beacon_lit => EF beacon_lit);
