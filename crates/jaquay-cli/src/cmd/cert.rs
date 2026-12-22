@@ -80,14 +80,14 @@ pub fn run_verify_cert(args: &[String]) -> ExitCode {
     let oracle_ref = oracle_path.as_deref().map(Path::new);
     match backend.as_str() {
         "lean" => match verify_bundle_lean(&bundle, oracle_ref, timeout_secs) {
-            Ok(rep) => emit_verify_report(&path, &rep, json_out),
+            Ok(rep) => emit_verify_report(&path, &bundle, &rep, json_out),
             Err(e) => {
                 eprintln!("verify-cert (lean) error: {e}");
                 ExitCode::from(1)
             }
         },
         "rust" => match verify_bundle_rust(&bundle) {
-            Ok(rep) => emit_verify_report(&path, &rep, json_out),
+            Ok(rep) => emit_verify_report(&path, &bundle, &rep, json_out),
             Err(e) => {
                 eprintln!("verify-cert (rust) error: {e}");
                 ExitCode::from(1)
@@ -120,6 +120,8 @@ pub fn run_verify_cert(args: &[String]) -> ExitCode {
                     "rust": rust_rep,
                     "parity": parity,
                     "all_valid": lean_rep.all_valid && rust_rep.all_valid && parity,
+                    "assumptions": bundle.assumptions,
+                    "omitted_properties": bundle.omitted_properties,
                 });
                 println!(
                     "{}",
@@ -140,6 +142,7 @@ pub fn run_verify_cert(args: &[String]) -> ExitCode {
                         l.label, l.cert_kind, l.valid, r.valid
                     );
                 }
+                print_bundle_caveats(&bundle);
             }
             if lean_rep.all_valid && rust_rep.all_valid && parity {
                 ExitCode::SUCCESS
@@ -151,15 +154,50 @@ pub fn run_verify_cert(args: &[String]) -> ExitCode {
     }
 }
 
+fn print_bundle_caveats(bundle: &CertificateBundle) {
+    if !bundle.assumptions.is_empty() {
+        println!("Assumptions ({}):", bundle.assumptions.len());
+        for a in &bundle.assumptions {
+            println!("  [ASSUME] {a}");
+        }
+    }
+    if !bundle.omitted_properties.is_empty() {
+        println!(
+            "Omitted (uncertified) properties ({}):",
+            bundle.omitted_properties.len()
+        );
+        for o in &bundle.omitted_properties {
+            println!("  [OMITTED] {} ({}): {}", o.label, o.kind, o.reason);
+        }
+    }
+}
+
 fn emit_verify_report(
     path: &str,
+    bundle: &CertificateBundle,
     rep: &jaquay_checker::BundleVerifyReport,
     json_out: bool,
 ) -> ExitCode {
     if json_out {
+        let mut out = serde_json::to_value(rep).expect("verify-cert report serializes");
+        if let Some(obj) = out.as_object_mut() {
+            if !bundle.assumptions.is_empty() {
+                obj.insert(
+                    "assumptions".into(),
+                    serde_json::to_value(&bundle.assumptions).expect("assumptions serialize"),
+                );
+            }
+            if !bundle.omitted_properties.is_empty() {
+                obj.insert(
+                    "omitted_properties".into(),
+                    serde_json::to_value(&bundle.omitted_properties)
+                        .expect("omitted_properties serialize"),
+                );
+            }
+        }
         println!(
             "{}",
-            serde_json::to_string_pretty(rep).expect("verify-cert report serializes")
+            serde_json::to_string_pretty(&out).expect("verify-cert report serializes")
         );
     } else {
         println!("=== JaquayScript Proof-Carrying Certificate Verification: {path} ===");
@@ -170,11 +208,12 @@ fn emit_verify_report(
         for item in &rep.results {
             let tag = if item.valid { "VALID" } else { "INVALID" };
             if let Some(detail) = &item.detail {
-                println!("  [{tag}] {} ({}) — {detail}", item.label, item.cert_kind);
+                println!("  [{tag}] {} ({}): {detail}", item.label, item.cert_kind);
             } else {
                 println!("  [{tag}] {} ({})", item.label, item.cert_kind);
             }
         }
+        print_bundle_caveats(bundle);
     }
     if rep.all_valid {
         ExitCode::SUCCESS

@@ -150,7 +150,9 @@ zero `Lean.ofReduceBool`, and zero custom/native axioms.
 #print axioms JaquayMetatheory.Cert.checkMdpMinLower_sound
 #print axioms JaquayMetatheory.Cert.checkMdpMinCert_lo_le_hi
 #print axioms JaquayMetatheory.Cert.checkMdpSiviCert_max_sound
+#print axioms JaquayMetatheory.Cert.checkMdpSiviCert_max_threshold_sound
 #print axioms JaquayMetatheory.Cert.checkMdpSiviCert_min_sound
+#print axioms JaquayMetatheory.Cert.checkMdpSiviCert_min_threshold_sound
 #print axioms JaquayMetatheory.Cert.checkForwardCert_sound
 
 -- Extended Kernel Primitives (Issue #22)

@@ -482,11 +482,22 @@ impl Certificate {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OmittedProperty {
+    pub label: String,
+    pub kind: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CertificateBundle {
     pub schema_version: u32,
     pub source_command: String,
     pub states_explored: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_properties: Vec<OmittedProperty>,
     pub certificates: Vec<Certificate>,
 }
 

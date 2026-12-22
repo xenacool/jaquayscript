@@ -686,24 +686,39 @@ pub fn build_forward_absorption_cert(
 // 5. High-Level Emitters for `jaquay check`, `jaquay stats`, `jaquay blindspots`
 // ---------------------------------------------------------------------------
 
+fn ensure_complete_sound_graph(
+    graph: &StateGraph,
+    context: &str,
+    max_states: usize,
+) -> Result<(), String> {
+    if graph.truncated {
+        return Err(format!(
+            "state-space exploration truncated at max_states={max_states}; refusing to emit {context} certificates (fail-closed)"
+        ));
+    }
+    if let Some((_, lbl, viol)) = graph.runtime_violations.first() {
+        return Err(format!(
+            "state-space exploration recorded {} runtime contract violation(s) (first on {lbl:?}: {viol:?}); refusing to emit {context} certificates over a graph with dropped crashing transitions (fail-closed)",
+            graph.runtime_violations.len()
+        ));
+    }
+    Ok(())
+}
+
 /// Emits proof-carrying certificates for `jaquay check` (safety invariants, safety refutations,
 /// anti-softlock ranking witnesses, and `prob_min`/`prob_max` SIVI bounds).
-/// Fails closed if state-space exploration is truncated.
+/// Fails closed if state-space exploration is truncated or recorded any runtime violation.
 pub fn emit_check_certificates(
     prog: &CompiledProgram,
     opts: CheckOptions,
 ) -> Result<CertificateBundle, String> {
     let graph = StateGraph::explore_with_options(prog, opts);
-    if graph.truncated {
-        return Err(format!(
-            "state-space exploration truncated at max_states={}; refusing to emit partial certificates (fail-closed)",
-            opts.max_states
-        ));
-    }
+    ensure_complete_sound_graph(&graph, "check", opts.max_states)?;
     let n = graph.states.len();
     let mut nav_cache = NavCache::new(n, prog.regions.len());
     let mut certs = Vec::new();
-    let mut exact_mdp_opt: Option<ExactMdp> = None;
+    let mut omitted_properties = Vec::new();
+    let mut exact_mdp_opt: Option<(ExactMdp, Option<StateGraph>)> = None;
 
     for prop in &prog.properties {
         match prop {
@@ -741,6 +756,12 @@ pub fn emit_check_certificates(
                             build_no_softlock_cert(format!("{prefix}:{name}"), &graph, ended, goal)
                         {
                             certs.push(Certificate::NoSoftlock(cert));
+                        } else {
+                            omitted_properties.push(OmittedProperty {
+                                label: format!("{prefix}:{name}"),
+                                kind: prefix.into(),
+                                reason: "property failed (softlock detected); refutation certificate not yet supported".into(),
+                            });
                         }
                     } else if let Some(p_vec) =
                         eval_state_ctl_predicate(prog, &graph, inner, &mut nav_cache)
@@ -750,7 +771,19 @@ pub fn emit_check_certificates(
                             &graph,
                             p_vec,
                         ));
+                    } else {
+                        omitted_properties.push(OmittedProperty {
+                            label: format!("{prefix}:{name}"),
+                            kind: prefix.into(),
+                            reason: "nested CTL formula inside AG is not yet supported by Cert.lean".into(),
+                        });
                     }
+                } else {
+                    omitted_properties.push(OmittedProperty {
+                        label: format!("{prefix}:{name}"),
+                        kind: prefix.into(),
+                        reason: "non-AG CTL formula is not yet supported by Cert.lean".into(),
+                    });
                 }
             }
             IrProperty::ProbMin {
@@ -777,19 +810,37 @@ pub fn emit_check_certificates(
                             use_por: false,
                         };
                         let raw_graph = StateGraph::explore_with_options(prog, raw_opts);
-                        if raw_graph.truncated {
-                            return Err("exact unreduced graph for probabilistic certificate truncated (fail-closed)".into());
-                        }
-                        exact_mdp_opt = Some(ExactMdp::from_graph(prog, &raw_graph)?);
+                        ensure_complete_sound_graph(
+                            &raw_graph,
+                            "unreduced probabilistic check",
+                            opts.max_states,
+                        )?;
+                        let mdp = ExactMdp::from_graph(prog, &raw_graph)?;
+                        exact_mdp_opt = Some((mdp, Some(raw_graph)));
                     } else {
-                        exact_mdp_opt = Some(ExactMdp::from_graph(prog, &graph)?);
+                        let mdp = ExactMdp::from_graph(prog, &graph)?;
+                        exact_mdp_opt = Some((mdp, None));
                     }
                 }
-                let mdp = exact_mdp_opt.as_ref().unwrap();
-                // Evaluate target on the matching graph
+                let (mdp, raw_graph_opt) = exact_mdp_opt.as_ref().unwrap();
                 let uses_nav = expr_uses_nav(target);
-                let tgt_vec: Vec<bool> = if mdp.num_states == n {
-                    (0..n)
+                let tgt_vec: Vec<bool> = match raw_graph_opt {
+                    Some(raw_graph) => {
+                        let mut raw_nav = NavCache::new(raw_graph.states.len(), prog.regions.len());
+                        (0..raw_graph.states.len())
+                            .map(|s| {
+                                eval_expr_on_cached(
+                                    prog,
+                                    &raw_graph.states[s],
+                                    s,
+                                    target,
+                                    uses_nav,
+                                    &mut raw_nav,
+                                )
+                            })
+                            .collect()
+                    }
+                    None => (0..n)
                         .map(|s| {
                             eval_expr_on_cached(
                                 prog,
@@ -800,27 +851,7 @@ pub fn emit_check_certificates(
                                 &mut nav_cache,
                             )
                         })
-                        .collect()
-                } else {
-                    let raw_opts = CheckOptions {
-                        max_states: opts.max_states,
-                        use_symmetry: false,
-                        use_por: false,
-                    };
-                    let raw_graph = StateGraph::explore_with_options(prog, raw_opts);
-                    let mut raw_nav = NavCache::new(raw_graph.states.len(), prog.regions.len());
-                    (0..raw_graph.states.len())
-                        .map(|s| {
-                            eval_expr_on_cached(
-                                prog,
-                                &raw_graph.states[s],
-                                s,
-                                target,
-                                uses_nav,
-                                &mut raw_nav,
-                            )
-                        })
-                        .collect()
+                        .collect(),
                 };
                 let mode = if is_max {
                     MdpOptMode::Max
@@ -837,7 +868,8 @@ pub fn emit_check_certificates(
                     den: *den,
                 };
                 let scfg = StatsConfig::default();
-                let mut cert = build_mdp_sivi_cert(
+                // Always attach the declared threshold so failing bounds fail closed in Lean/Rust.
+                let cert = build_mdp_sivi_cert(
                     format!("{}:{name}", if is_max { "prob_max" } else { "prob_min" }),
                     mdp,
                     &tgt_vec,
@@ -846,25 +878,99 @@ pub fn emit_check_certificates(
                     scfg.max_iters,
                     Some(thr),
                 )?;
-                // Only attach threshold when the property actually holds at init; otherwise
-                // emit the sound [lo, hi] interval certificate without claiming the threshold passed.
-                let thr_rat = Rat::new(thr.num as i128, thr.den as u128)?;
-                let passes_thr = match thr.op {
-                    ThresholdOp::Ge => cert
-                        .init
-                        .iter()
-                        .all(|&r| thr_rat.checked_le(cert.lo[r]).unwrap_or(false)),
-                    ThresholdOp::Le => cert
-                        .init
-                        .iter()
-                        .all(|&r| cert.hi[r].checked_le(thr_rat).unwrap_or(false)),
-                };
-                if !passes_thr {
-                    cert.threshold = None;
-                }
                 certs.push(Certificate::MdpSivi(cert));
             }
-            _ => {}
+            IrProperty::TransitionInvariant { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("transition_invariant:{name}"),
+                    kind: "transition_invariant".into(),
+                    reason: "transition invariants are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::DeadlockFree { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("deadlock_free:{name}"),
+                    kind: "deadlock_free".into(),
+                    reason: "deadlock_free certificates are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::Reachable { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("reachable:{name}"),
+                    kind: "reachable".into(),
+                    reason: "existential reachability certificates are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::Temporal { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("temporal:{name}"),
+                    kind: "temporal".into(),
+                    reason: "LTL/fairness certificates are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::MeaningfulChoice { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("meaningful_choice:{name}"),
+                    kind: "meaningful_choice".into(),
+                    reason: "meaningful_choice audits are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::ReactionCoverage { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("reaction_coverage:{name}"),
+                    kind: "reaction_coverage".into(),
+                    reason: "reaction_coverage audits are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::ChoiceImpact { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("choice_impact:{name}"),
+                    kind: "choice_impact".into(),
+                    reason: "choice_impact audits are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::FailsafeCompletable { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("failsafe_completable:{name}"),
+                    kind: "failsafe_completable".into(),
+                    reason: "failsafe_completable audits are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::MissableAfter { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("missable_after:{name}"),
+                    kind: "missable_after".into(),
+                    reason: "missable_after audits are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::RestSafe { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("rest_safe:{name}"),
+                    kind: "rest_safe".into(),
+                    reason: "rest_safe CTL properties are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::DeadlineFeasible { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("deadline_feasible:{name}"),
+                    kind: "deadline_feasible".into(),
+                    reason: "deadline_feasible reachability properties are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::CoReachable { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("co_reachable:{name}"),
+                    kind: "co_reachable".into(),
+                    reason: "co_reachable CTL properties are not yet supported by Cert.lean".into(),
+                });
+            }
+            IrProperty::MutuallyExclusive { name, .. } => {
+                omitted_properties.push(OmittedProperty {
+                    label: format!("mutually_exclusive:{name}"),
+                    kind: "mutually_exclusive".into(),
+                    reason: "mutually_exclusive CTL properties are not yet supported by Cert.lean".into(),
+                });
+            }
         }
     }
 
@@ -872,6 +978,8 @@ pub fn emit_check_certificates(
         schema_version: 1,
         source_command: "check".into(),
         states_explored: n,
+        assumptions: prog.assumptions.clone(),
+        omitted_properties,
         certificates: certs,
     })
 }
@@ -923,12 +1031,7 @@ pub fn emit_stats_certificates(
         use_por: false,
     };
     let graph = StateGraph::explore_with_options(prog, opts);
-    if graph.truncated {
-        return Err(format!(
-            "state-space exploration truncated at max_states={}; refusing to emit stats certificates (fail-closed)",
-            cfg.max_states
-        ));
-    }
+    ensure_complete_sound_graph(&graph, "stats", cfg.max_states)?;
     let n = graph.states.len();
     let mut nav_cache = NavCache::new(n, prog.regions.len());
     let mdp = ExactMdp::from_graph(prog, &graph)?;
@@ -1009,6 +1112,8 @@ pub fn emit_stats_certificates(
         schema_version: 1,
         source_command: "stats".into(),
         states_explored: n,
+        assumptions: prog.assumptions.clone(),
+        omitted_properties: Vec::new(),
         certificates: certs,
     })
 }
@@ -1034,12 +1139,7 @@ pub fn emit_blindspots_certificates(
         use_por: false,
     };
     let graph = StateGraph::explore_with_options(prog, opts);
-    if graph.truncated {
-        return Err(format!(
-            "state-space exploration truncated at max_states={}; refusing to emit blindspots certificates (fail-closed)",
-            cfg.max_states
-        ));
-    }
+    ensure_complete_sound_graph(&graph, "blindspots", cfg.max_states)?;
     let n = graph.states.len();
     let mdp = ExactMdp::from_graph(prog, &graph)?;
     let dtmc = mdp.induce_dtmc(cfg.policy)?;
@@ -1250,6 +1350,8 @@ pub fn emit_blindspots_certificates(
         schema_version: 1,
         source_command: "blindspots".into(),
         states_explored: n,
+        assumptions: prog.assumptions.clone(),
+        omitted_properties: Vec::new(),
         certificates: certs,
     })
 }

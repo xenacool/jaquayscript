@@ -1538,6 +1538,14 @@ inductive ThresholdOp where
   | le
   deriving DecidableEq, Repr
 
+/-- Exact rational threshold postcondition at all initial states `init`. -/
+def ThresholdHolds {n : Nat} (init : List (Fin n)) (lo hi : Fin n → ExactRat)
+    (threshold : Option (ThresholdOp × ExactRat)) : Prop :=
+  match threshold with
+  | none => True
+  | some (.ge, thr) => ∀ r ∈ init, Le thr (lo r)
+  | some (.le, thr) => ∀ r ∈ init, Le (hi r) thr
+
 /-- Exact rational SIVI certificate check for `P_max` or `P_min` with optional exact threshold
     check against initial states (`init` non-empty). -/
 def checkMdpSiviCert {n : Nat} (m : FinMdp n) (target : Fin n → Bool)
@@ -1555,18 +1563,58 @@ def checkMdpSiviCert {n : Nat} (m : FinMdp n) (target : Fin n → Bool)
     | some (.le, thr) => m.init.all (fun r => (hi r).le thr)
   boundsOk && threshOk
 
+private theorem thresholdHolds_of_bool {n : Nat} (init : List (Fin n))
+    (lo hi : Fin n → ExactRat) (threshold : Option (ThresholdOp × ExactRat))
+    (h : (match threshold with
+      | none => true
+      | some (.ge, thr) => init.all (fun r => thr.le (lo r))
+      | some (.le, thr) => init.all (fun r => (hi r).le thr)) = true) :
+    ThresholdHolds init lo hi threshold := by
+  cases threshold with
+  | none => trivial
+  | some p =>
+    rcases p with ⟨op, thr⟩
+    cases op with
+    | ge =>
+      simp only [List.all_eq_true] at h
+      intro r hr
+      exact (le_iff_prop thr (lo r)).mp (h r hr)
+    | le =>
+      simp only [List.all_eq_true] at h
+      intro r hr
+      exact (le_iff_prop (hi r) thr).mp (h r hr)
+
 theorem checkMdpSiviCert_max_sound {n : Nat} (m : FinMdp n) (target : Fin n → Bool)
     (lo hi : Fin n → ExactRat) (pol : Fin n → Nat) (rank : Fin n → Nat)
     (threshold : Option (ThresholdOp × ExactRat))
     (h : checkMdpSiviCert m target .max lo hi pol rank threshold = true) :
     (∀ k s, Le (iterBellman (bellmanMax m target) k s) (hi s)) ∧
     (∀ x, IsPolicySuperHarmonic m target pol x → ∀ s, Le (lo s) (x s)) ∧
-    (∀ s, Le (lo s) (hi s)) := by
+    (∀ s, Le (lo s) (hi s)) ∧
+    ThresholdHolds m.init lo hi threshold := by
   simp only [checkMdpSiviCert, Bool.and_eq_true] at h
-  rcases h with ⟨⟨hU, hL⟩, _⟩
+  rcases h with ⟨⟨hU, hL⟩, hT⟩
   exact ⟨checkMdpMaxUpper_sound m target hi hU,
          checkMdpMaxLower_sound m target lo pol rank hL,
-         checkMdpMaxCert_lo_le_hi m target lo hi pol rank hL hU⟩
+         checkMdpMaxCert_lo_le_hi m target lo hi pol rank hL hU,
+         thresholdHolds_of_bool m.init lo hi threshold hT⟩
+
+theorem checkMdpSiviCert_max_threshold_sound {n : Nat} (m : FinMdp n) (target : Fin n → Bool)
+    (lo hi : Fin n → ExactRat) (pol : Fin n → Nat) (rank : Fin n → Nat)
+    (op : ThresholdOp) (thr : ExactRat)
+    (h : checkMdpSiviCert m target .max lo hi pol rank (some (op, thr)) = true) :
+    match op with
+    | .ge => ∀ r ∈ m.init, ∀ x, IsPolicySuperHarmonic m target pol x → Le thr (x r)
+    | .le => ∀ r ∈ m.init, ∀ k, Le (iterBellman (bellmanMax m target) k r) thr := by
+  rcases checkMdpSiviCert_max_sound m target lo hi pol rank (some (op, thr)) h with
+    ⟨hUpper, hLower, _, hThr⟩
+  cases op with
+  | ge =>
+    intro r hr x hx
+    exact le_trans (hThr r hr) (hLower x hx r)
+  | le =>
+    intro r hr k
+    exact le_trans (hUpper k r) (hThr r hr)
 
 theorem checkMdpSiviCert_min_sound {n : Nat} (m : FinMdp n) (target : Fin n → Bool)
     (lo hi : Fin n → ExactRat) (pol : Fin n → Nat) (rank : Fin n → Nat)
@@ -1575,12 +1623,33 @@ theorem checkMdpSiviCert_min_sound {n : Nat} (m : FinMdp n) (target : Fin n → 
     (∀ k s, Le (iterBellman (bellmanMin m target) k s) (hi s)) ∧
     (∀ σ, (∀ s, (m.actions s).isEmpty = false → σ s < (m.actions s).length) →
       ∀ x, IsPolicySuperHarmonic m target σ x → ∀ s, Le (lo s) (x s)) ∧
-    (∀ s, Le (lo s) (hi s)) := by
+    (∀ s, Le (lo s) (hi s)) ∧
+    ThresholdHolds m.init lo hi threshold := by
   simp only [checkMdpSiviCert, Bool.and_eq_true] at h
-  rcases h with ⟨⟨hU, hL⟩, _⟩
+  rcases h with ⟨⟨hU, hL⟩, hT⟩
   exact ⟨checkMdpMinUpper_sound m target hi pol hU,
          checkMdpMinLower_sound m target lo rank hL,
-         checkMdpMinCert_lo_le_hi m target lo hi pol rank hL hU⟩
+         checkMdpMinCert_lo_le_hi m target lo hi pol rank hL hU,
+         thresholdHolds_of_bool m.init lo hi threshold hT⟩
+
+theorem checkMdpSiviCert_min_threshold_sound {n : Nat} (m : FinMdp n) (target : Fin n → Bool)
+    (lo hi : Fin n → ExactRat) (pol : Fin n → Nat) (rank : Fin n → Nat)
+    (op : ThresholdOp) (thr : ExactRat)
+    (h : checkMdpSiviCert m target .min lo hi pol rank (some (op, thr)) = true) :
+    match op with
+    | .ge => ∀ r ∈ m.init, ∀ σ,
+        (∀ s, (m.actions s).isEmpty = false → σ s < (m.actions s).length) →
+        ∀ x, IsPolicySuperHarmonic m target σ x → Le thr (x r)
+    | .le => ∀ r ∈ m.init, ∀ k, Le (iterBellman (bellmanMin m target) k r) thr := by
+  rcases checkMdpSiviCert_min_sound m target lo hi pol rank (some (op, thr)) h with
+    ⟨hUpper, hLower, _, hThr⟩
+  cases op with
+  | ge =>
+    intro r hr σ hσ x hx
+    exact le_trans (hThr r hr) (hLower σ hσ x hx r)
+  | le =>
+    intro r hr k
+    exact le_trans (hUpper k r) (hThr r hr)
 
 /-! ## 5. Exact Rational Forward Absorption Mass-Flow Certificate (C4) -/
 

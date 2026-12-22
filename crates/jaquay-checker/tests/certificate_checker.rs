@@ -68,6 +68,8 @@ fn assert_cert_rejected_both(cert: Certificate, tamper_name: &str) {
         schema_version: 1,
         source_command: "tamper_test".into(),
         states_explored: 0,
+        assumptions: Vec::new(),
+        omitted_properties: Vec::new(),
         certificates: vec![cert],
     };
     let bin = oracle_path();
@@ -339,6 +341,8 @@ fn cert_3_cyclic_mdp_with_mec_and_prob0_sink() {
         schema_version: 1,
         source_command: "mec_test".into(),
         states_explored: 4,
+        assumptions: Vec::new(),
+        omitted_properties: Vec::new(),
         certificates: vec![
             Certificate::MdpSivi(max_cert),
             Certificate::MdpSivi(min_cert),
@@ -447,6 +451,8 @@ fn cert_4_adversarial_tamper_falsification_24_probes() {
             schema_version: 1,
             source_command: "baseline".into(),
             states_explored: 3,
+            assumptions: Vec::new(),
+            omitted_properties: Vec::new(),
             certificates: vec![
                 Certificate::Safety(base_safety.clone()),
                 Certificate::SafetyRefutation(base_refut.clone()),
@@ -608,6 +614,8 @@ fn cert_4_adversarial_tamper_falsification_24_probes() {
                 schema_version: 1,
                 source_command: "trunc_ok".into(),
                 states_explored: 1,
+                assumptions: Vec::new(),
+                omitted_properties: Vec::new(),
                 certificates: vec![Certificate::ForwardAbsorption(trunc.clone())],
             },
             "trunc_fwd_baseline",
@@ -669,4 +677,145 @@ fn cert_5_truncation_fails_closed() {
     )
     .expect_err("truncated blindspots must fail closed");
     assert!(err_bs.contains("truncated"));
+}
+
+#[test]
+fn cert_6_runtime_violations_fail_closed_across_all_emitters() {
+    // Invariant holds on all surviving states, while `CrashOverflow` triggers BoundsOverflow
+    // (dropping that transition from StateGraph). All 3 emitters MUST refuse to certify.
+    let src = r#"
+        state {
+            x: int[0..2] = 2;
+        }
+        action CrashOverflow() {
+            modifies x;
+            x = x + 1;
+        }
+        invariant AlwaysValid: x >= 0 && x <= 2;
+    "#;
+    let ast = parse_program(src).expect("parse overflow program");
+    let prog = compile_program(&ast).expect("compile overflow program");
+
+    let err_check = emit_check_certificates(&prog, CheckOptions::default())
+        .expect_err("runtime violation must fail closed in emit_check_certificates");
+    assert!(err_check.contains("runtime contract violation"), "got: {err_check}");
+
+    let err_stats = emit_stats_certificates(&prog, StatsConfig::default(), None)
+        .expect_err("runtime violation must fail closed in emit_stats_certificates");
+    assert!(err_stats.contains("runtime contract violation"), "got: {err_stats}");
+
+    let err_bs = emit_blindspots_certificates(&prog, BlindspotConfig::default())
+        .expect_err("runtime violation must fail closed in emit_blindspots_certificates");
+    assert!(err_bs.contains("runtime contract violation"), "got: {err_bs}");
+}
+
+#[test]
+fn cert_7_failing_prob_threshold_not_stripped_and_rejected_both_backends() {
+    // True reach probability of `won` is exactly 1/2.
+    // Both `prob_max >= 9/10` and `prob_min <= 1/4` fail and MUST retain their thresholds
+    // so both Lean and Rust reject the bundle (never silently stamped VALID).
+    let src = r#"
+        state {
+            done: bool = false;
+            won: bool = false;
+        }
+        action Flip() {
+            requires !done;
+            modifies done, won;
+            nondet {
+                Heads weight 1 => { done = true; won = true; }
+                Tails weight 1 => { done = true; won = false; }
+            }
+        }
+        prob_max TooHigh: won >= 9/10;
+        prob_min TooLow: won <= 1/4;
+    "#;
+    let ast = parse_program(src).expect("parse failing prob program");
+    let prog = compile_program(&ast).expect("compile failing prob program");
+    let bundle = emit_check_certificates(&prog, CheckOptions::default())
+        .expect("emit check bundle for failing prob thresholds");
+    assert_eq!(bundle.certificates.len(), 2);
+    assert!(bundle.omitted_properties.is_empty());
+    for cert in &bundle.certificates {
+        match cert {
+            Certificate::MdpSivi(c) => {
+                assert!(
+                    c.threshold.is_some(),
+                    "failing threshold must NOT be stripped from {}",
+                    c.label
+                );
+            }
+            other => panic!("expected MdpSivi cert, got {:?}", other.kind_str()),
+        }
+    }
+
+    let bin = oracle_path();
+    let lean_rep = verify_bundle_lean(&bundle, Some(&bin), 20).expect("lean verify ran");
+    let rust_rep = verify_bundle_rust(&bundle).expect("rust verify ran");
+    assert!(!lean_rep.all_valid, "Lean must reject failing prob thresholds");
+    assert!(!rust_rep.all_valid, "Rust must reject failing prob thresholds");
+    assert_eq!(lean_rep.failed, 2);
+    assert_eq!(rust_rep.failed, 2);
+}
+
+#[test]
+fn cert_8_total_property_accounting_and_assumptions_visibility() {
+    // Mixes: passing invariant (cert), failing no_softlock (omitted), deadlock_free (omitted),
+    // temporal (omitted), plus an explicit `assume` tracked in `bundle.assumptions`.
+    let src = r#"
+        state {
+            step: int[0..2] = 0;
+            won: bool = false;
+            stuck: bool = false;
+        }
+        action BadMove() {
+            requires step == 0;
+            modifies step, stuck;
+            assume step >= 0;
+            step = 1;
+            stuck = true;
+        }
+        action Win() {
+            requires step == 0;
+            modifies step, won;
+            step = 2;
+            won = true;
+        }
+        invariant InRange: step >= 0 && step <= 2;
+        no_softlock MustWin: AG(EF(won));
+        deadlock_free NoDeadlock unless (won || stuck);
+        temporal EventuallyDone: eventually (won || stuck);
+    "#;
+    let ast = parse_program(src).expect("parse accounting program");
+    let prog = compile_program(&ast).expect("compile accounting program");
+    let bundle = emit_check_certificates(&prog, CheckOptions::default())
+        .expect("emit check bundle with mixed properties");
+
+    assert_eq!(
+        bundle.certificates.len() + bundle.omitted_properties.len(),
+        prog.properties.len(),
+        "every IrProperty must be either certified or explicitly listed in omitted_properties"
+    );
+    assert_eq!(bundle.certificates.len(), 1);
+    assert_eq!(bundle.omitted_properties.len(), 3);
+    assert!(
+        bundle
+            .omitted_properties
+            .iter()
+            .any(|o| o.label == "no_softlock:MustWin" && o.reason.contains("softlock"))
+    );
+    assert_eq!(bundle.assumptions, prog.assumptions);
+    assert!(!bundle.assumptions.is_empty());
+
+    // Backward-compatible schema v1 deserialization without `assumptions` / `omitted_properties`.
+    let legacy_json = r#"{
+        "schema_version": 1,
+        "source_command": "check",
+        "states_explored": 1,
+        "certificates": []
+    }"#;
+    let parsed: CertificateBundle =
+        serde_json::from_str(legacy_json).expect("legacy v1 bundle parses cleanly");
+    assert!(parsed.assumptions.is_empty());
+    assert!(parsed.omitted_properties.is_empty());
 }
